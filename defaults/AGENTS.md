@@ -193,6 +193,16 @@ status row; the agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
 show their folder's git branch.
 
+The Projects button in the tab bar (or Toggle projects in the palette,
+`layout.toggle {id: "projects"}`) shows a column beside the sidebar: the
+folders under one root folder, chosen there once and kept in shared
+`"projects.root"`. Repos directly inside a plain folder are listed under it.
+Click a project to start Claude Code in a new space there, or to go to the
+space already working there. Right-click for New session, Resume session
+(`claude --continue`) and Open terminal; these open a tab in the project's
+space when it has one. `programs.json`'s `claude.run` changes how it starts.
+Personal layouts can use the `projects` mod as a block.
+
 Under Settings > Look, Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
 the sidebar to a rail or hides it. Space marks shows each space as a

@@ -187,7 +187,12 @@ export default class Tabs extends View {
     const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes").length * 32;
     const panelLabels = tabRoom >= 110 + panelWidths;
     const panelIcons = panelLabels || tabRoom >= 110 + iconWidths;
-    const tabWidth = tabRoom - (panelLabels ? panelWidths : panelIcons ? iconWidths : 0);
+    const panelRoom = panelLabels ? panelWidths : panelIcons ? iconWidths : 0;
+    // Projects is its own column, not a panel of the space: its button takes what the panels leave.
+    const projects = findNode(root, "projects");
+    const projectsLabel = panelLabels && tabRoom >= 110 + panelRoom + 90;
+    const projectsWidth = !projects ? 0 : projectsLabel ? 90 : tabRoom >= 110 + panelRoom + 32 ? 32 : 0;
+    const tabWidth = tabRoom - panelRoom - projectsWidth;
     const narrowTab = tabWidth < 145;
 
     const stop = (_e, cx) => cx.stop_propagation();
@@ -272,6 +277,11 @@ export default class Tabs extends View {
         .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
       .child(div().flex_1())
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
+        .when(projectsWidth > 0, el => el.child(h_flex().id("toggle-projects").h(28).px(9).gap(6).flex_none().items_center().rounded(7)
+          .accessibility_label("Projects").when(!projectsLabel, el => el.tooltip("Projects"))
+          .text_size(12.5).when(!projects.hidden, el => el.bg(t.selected)).text_color(projects.hidden ? t.muted : t.foreground)
+          .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
+          .on_click(() => run("layout.toggle", { id: "projects" })).child(svg("mods/workspace-chrome/layers.svg").size(14)).when(projectsLabel, el => el.child("Projects"))))
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
         .when(w?.buttons, el => el.child(h_flex().ml(compact ? 0 : 16).gap(compact ? 4 : 8).flex_none()

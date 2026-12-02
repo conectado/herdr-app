@@ -295,6 +295,19 @@
       ]
     },
     {
+      "id": "projects",
+      "type": "block",
+      "hidden": true,
+      "size": {
+        "px": 240
+      },
+      "min": 160,
+      "max": 480,
+      "content": {
+        "mod": "projects"
+      }
+    },
+    {
       "id": "work",
       "type": "column",
       "resizable": false,

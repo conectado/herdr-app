@@ -1,0 +1,1 @@
+{ "place": "none", "title": "Projects", "palette": [{ "title": "Toggle projects", "command": "layout.toggle", "args": { "id": "projects" }, "words": "repos folders sessions" }] }
