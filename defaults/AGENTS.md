@@ -207,11 +207,7 @@ the space in its own checkout, or opens a new space there. A space opened
 by a click resumes the folder's last Claude Code session
 (`claude --continue`; `claude attach` when Claude Code runs that session in
 the background), or starts a first one when it has none; New session
-in the right-click menu always starts a fresh one. Claude Code is started
-in its focus view (`--settings {"viewMode":"focus","tui":"fullscreen"}`): a
-turn shows the prompt, one line for the tools with edits as counts, and the
-answer, without diffs, which are read in the Changes panel; `/focus` in a
-session shows everything again. Beside each name, in
+in the right-click menu always starts a fresh one. Beside each name, in
 parentheses, is what its Claude Code session is about: an open space's
 live session title, else the title of the folder's last session.
 Every further space of a project is a git worktree: the + on its row (New
