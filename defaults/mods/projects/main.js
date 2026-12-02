@@ -86,9 +86,15 @@ function checkoutsOf(project, wt, all) {
   return out.sort((a, b) => Number(Boolean(a.name)) - Number(Boolean(b.name)) || Number(!a.space) - Number(!b.space) || (a.name ?? "").localeCompare(b.name ?? ""));
 }
 
+// How Claude Code is started here: its focus view, where a turn shows as the
+// prompt, one line for the tools (edits as counts, no diffs) and the answer.
+// The changes are read in Herdr. `/focus` in a session shows everything.
+const QUIET = ["--settings", JSON.stringify({ viewMode: "focus", tui: "fullscreen" })];
+const quiet = (argv) => (argv && !argv.includes("attach") ? [...argv, ...QUIET] : argv);
+
 // A terminal in a folder: a tab in the space already there, or a new space.
-function open(folder, space, argv) {
-  const args = { folder, ...(argv ? { argv } : {}) };
+function open(folder, space, given) {
+  const argv = quiet(given), args = { folder, ...(argv ? { argv } : {}) };
   if (space) run("tab.new", { space, ...args });
   else run("space.new", args);
 }
@@ -386,7 +392,7 @@ export default class Projects extends View {
           const r = await git(main, exists ? ["worktree", "add", tree, branch] : ["worktree", "add", "-b", branch, tree, "HEAD"]);
           if (!r.ok) throw new Error(r.err || "git worktree add failed.");
         }
-        run("space.new", { folder, argv });
+        run("space.new", { folder, argv: quiet(argv) });
         closeOverlay(props().overlay);
       } catch (e) {
         this.error = String(e?.message ?? e);
