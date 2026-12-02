@@ -224,6 +224,14 @@ that terminal becomes a tab of the space; closing the dialog ends it.
 `programs.json`'s `claude.run` changes
 how Claude Code starts. Personal layouts can use the `projects` mod as a block.
 
+A new tab running Claude Code gets a console: a shell in a narrow pane to
+its right (about a third of the tab, at least 320 px), named Console, with
+the keyboard left in the session. It is a pane like any other: drag its
+border, close it. The terminal button in the tab bar hides it by zooming
+the session's pane, so its shell keeps running, and shows it again; in a
+tab without one it makes one. Tabs open at start and tabs whose console was
+closed are left alone.
+
 Under Settings > Look, Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
 the sidebar to a rail or hides it. Space marks shows each space as a

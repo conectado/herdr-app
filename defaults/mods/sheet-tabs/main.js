@@ -2,6 +2,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
+import { addConsole, consoleOf, toggleConsole } from "./console.js";
 
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
@@ -51,6 +52,7 @@ function savedPanels() {
 
 export default class Tabs extends View {
   init() {
+    this.fresh = new Map();
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
@@ -76,6 +78,25 @@ export default class Tabs extends View {
       run("layout.show", { id: "panel" });
     } else {
       run("layout.hide", { id: "panel" });
+    }
+  }
+
+  // A tab that turns out to be a Claude Code session gets its console once,
+  // while it is new: a tab already here at start, or one whose console the
+  // person closed, is left as it is.
+  greetSessions(all, width, cx) {
+    if (checking()) return;
+    const tabs = new Set(spaces().flatMap(s => s.tabs.map(tab => tab.id))), now = Date.now();
+    if (!this.known) { this.known = tabs; return; }
+    for (const id of tabs) if (!this.known.has(id)) this.fresh.set(id, now);
+    this.known = tabs;
+    for (const [id, since] of this.fresh) {
+      const inTab = all.filter(p => p.tab === id);
+      if (!tabs.has(id) || inTab.length > 1 || now - since > 20000) this.fresh.delete(id);
+      else if (inTab[0]?.program?.key === "claude" && width > 0) {
+        this.fresh.delete(id);
+        cx.spawn(async cx => addConsole(inTab[0], width, cx));
+      }
     }
   }
 
@@ -192,7 +213,9 @@ export default class Tabs extends View {
     const projects = findNode(root, "projects");
     const projectsLabel = panelLabels && tabRoom >= 110 + panelRoom + 90;
     const projectsWidth = !projects ? 0 : projectsLabel ? 90 : tabRoom >= 110 + panelRoom + 32 ? 32 : 0;
-    const tabWidth = tabRoom - panelRoom - projectsWidth;
+    // The console button: only with a tab to put one in, and after everything else has its room.
+    const consoleWidth = selected && tabRoom >= 110 + panelRoom + projectsWidth + 32 ? 32 : 0;
+    const tabWidth = tabRoom - panelRoom - projectsWidth - consoleWidth;
     const narrowTab = tabWidth < 145;
 
     const stop = (_e, cx) => cx.stop_propagation();
@@ -244,6 +267,11 @@ export default class Tabs extends View {
     };
     const panel = findNode(root, "panel"), body = findNode(root, "panel-body");
     this.syncPanel(space, panel, body, enabled, cx);
+    // What the panes share: the tab row less the open panel and the sheet's margin, in window px.
+    const sheetWidth = (this.rowWidth ?? 0) - ((panel && !panel.hidden ? panel.size?.px ?? 0 : 0) + 8) * settings().zoom;
+    this.greetSessions(allPanes, sheetWidth, cx);
+    const tabConsole = selected ? consoleOf(selected, allPanes) : null;
+    const consoleShown = Boolean(tabConsole) && !allPanes.some(p => p.tab === selected && p.zoomed);
     const panelButton = (id, label, icon) => {
       const on = panel && !panel.hidden && body?.active === id;
       return h_flex().id(`panel-${id}`).h(28).px(9).gap(6).flex_none().items_center().rounded(7)
@@ -277,6 +305,11 @@ export default class Tabs extends View {
         .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
       .child(div().flex_1())
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
+        .when(consoleWidth > 0, el => el.child(h_flex().id("toggle-console").h(28).px(9).flex_none().items_center().rounded(7)
+          .accessibility_label("Console").tooltip(consoleShown ? "Hide console" : "Show console")
+          .when(consoleShown, el => el.bg(t.selected)).text_color(consoleShown ? t.foreground : t.muted)
+          .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
+          .on_click((_e, cx) => toggleConsole(selected, sheetWidth, cx)).child(svg("mods/workspace-chrome/terminal.svg").size(14))))
         .when(projectsWidth > 0, el => el.child(h_flex().id("toggle-projects").h(28).px(9).gap(6).flex_none().items_center().rounded(7)
           .accessibility_label("Projects").when(!projectsLabel, el => el.tooltip("Projects"))
           .text_size(12.5).when(!projects.hidden, el => el.bg(t.selected)).text_color(projects.hidden ? t.muted : t.foreground)
