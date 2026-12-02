@@ -15,6 +15,8 @@ const ROOT = "projects.root";
 const ADD = "projects.cloud.add";
 // A pull request to go to, from the review mod: { repo, number, head, at }.
 const PULL = "projects.pull.open";
+// A folder whose last session to pick up, from the menu: { folder, space, at }.
+const RESUME = "projects.resume";
 // The review mod's: the pull a folder is on, and the pull each open space is on.
 const CHOICE = "review.choice", PULLS = "review.spaces";
 const repoOf = (url) => { const m = /github\.com[:/]+([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(url ?? ""); return m ? `${m[1]}/${m[2]}`.toLowerCase() : null; };
@@ -95,7 +97,7 @@ function menuItems({ project, space, argv }) {
   const folder = space?.folder ?? project.path, id = space?.id;
   return [
     { label: "New session", icon: "plus", action: () => open(folder, id, argv) },
-    { label: "Resume last session", icon: "clock", action: () => open(folder, id, [...argv, "--continue"]) },
+    { label: "Resume last session", icon: "clock", action: () => setShared(RESUME, { folder, space: id ?? null, at: Date.now() }) },
     { label: "Sessions…", icon: "layers", action: () => openOverlay({ mod: "projects", kind: "dialog", width: 560, height: 440, props: { sessions: { project, space, argv } } }) },
     { label: "Open terminal", icon: "terminal", action: () => open(folder, id) },
     ...(project.repos.length ? [{ label: "New space", icon: "git-branch", separated: true, action: () => create(project, argv) }] : []),
@@ -112,6 +114,24 @@ const SESSIONS = 'cd "$1" 2>/dev/null || exit 0; ls -t -- *.jsonl 2>/dev/null | 
 
 const sessionsDir = (folder) => `${home()}/.claude/projects/${folder.replace(/[^A-Za-z0-9]/g, "-")}`;
 
+
+// The sessions Claude Code runs in the background, { [session id]: short id }:
+// `--continue` and `--resume` refuse those, `claude attach` opens them.
+async function background(argv) {
+  try {
+    const r = await exec(argv[0], [...argv.slice(1), "agents", "--json"]);
+    return Object.fromEntries(JSON.parse(r.stdout).filter((a) => a.kind === "background" && a.sessionId).map((a) => [a.sessionId, a.id ?? a.sessionId]));
+  } catch { return {}; }
+}
+
+// What picks up a folder's last session, or null when it has none.
+async function lastSession(folder, argv) {
+  const r = await exec("sh", ["-c", 'cd "$1" 2>/dev/null && ls -t -- *.jsonl 2>/dev/null | head -1', "sessions", sessionsDir(folder)]);
+  const id = r.stdout.trim().replace(/\.jsonl$/, "");
+  if (!id) return null;
+  const held = (await background(argv))[id];
+  return held ? [...argv, "attach", held] : [...argv, "--continue"];
+}
 async function sessionsIn(folder) {
   const r = await exec("sh", ["-c", SESSIONS, "sessions", sessionsDir(folder)]);
   if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot read the sessions.");
@@ -220,7 +240,7 @@ export default class Projects extends View {
       const folder = p.sessions.space?.folder ?? p.sessions.project.path;
       this.cloud = { state: "loading", rows: [] };
       cx.spawn(async (cx) => {
-        try { this.sessions = await sessionsIn(folder); }
+        try { [this.sessions, this.held] = await Promise.all([sessionsIn(folder), background(p.sessions.argv)]); }
         catch (e) { this.sessions = []; this.error = String(e?.message ?? e); }
         cx.notify();
       });
@@ -242,6 +262,7 @@ export default class Projects extends View {
     this.cloud = { rows: [] };
     this.added = shared(ADD)?.at; // one picked before this start is not picked again
     this.pulled = shared(PULL)?.at;
+    this.resumed = shared(RESUME)?.at;
     if (checking()) return;
     this.scan(cx);
     // New checkouts show up without asking; only while someone can see them.
@@ -295,11 +316,11 @@ export default class Projects extends View {
   }
 
   // A click picks up where the folder left off: its last session, or a first one.
-  start(folder, cx) {
+  start(folder, cx, space = null) {
     cx.spawn(async () => {
-      let resume = false;
-      try { resume = (await exec("sh", ["-c", 'ls "$1"/*.jsonl >/dev/null 2>&1', "sessions", sessionsDir(folder)])).code === 0; } catch {}
-      open(folder, null, resume ? [...this.argv, "--continue"] : this.argv);
+      let last = null;
+      try { last = await lastSession(folder, this.argv); } catch {}
+      open(folder, space, last ?? this.argv);
     });
   }
 
@@ -379,7 +400,8 @@ export default class Projects extends View {
     const { project, space, argv } = props().sessions;
     if (!session) return;
     closeOverlay(props().overlay);
-    open(space?.folder ?? project.path, space?.id, [...argv, "--resume", session.id]);
+    const held = this.held?.[session.id];
+    open(space?.folder ?? project.path, space?.id, held ? [...argv, "attach", held] : [...argv, "--resume", session.id]);
   }
 
   // The dialog's picker is the repo's own: picking a row presses the same
@@ -650,7 +672,8 @@ export default class Projects extends View {
     // Cloud sessions are asked for when the column is first seen, then every ten minutes while it shows.
     const cloud = this.cloud;
     if (!checking() && root && !this.hidden && (cloud.at === undefined || window()?.active !== false) && Date.now() - (cloud.at ?? 0) > 600000) { cloud.at = Date.now(); this.refreshCloud(cx); }
-    const wanted = shared(ADD), pull = shared(PULL);
+    const wanted = shared(ADD), pull = shared(PULL), again = shared(RESUME);
+    if (!checking() && again?.at && again.at !== this.resumed) { this.resumed = again.at; this.start(again.folder, cx, again.space); }
     if (!checking() && pull?.at && pull.at !== this.pulled) { this.pulled = pull.at; this.openPull(pull, cx); }
     if (!checking() && wanted?.at && wanted.at !== this.added) { this.added = wanted.at; this.addCloud(wanted.title, cx); }
     const working = (g) => g.list.some((entry) => entry.space);

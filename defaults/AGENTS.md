@@ -204,7 +204,8 @@ space there. Projects with open spaces come first, under Working on, each with
 its spaces beneath it: click one to go there. Clicking a project goes to
 the space in its own checkout, or opens a new space there. A space opened
 by a click resumes the folder's last Claude Code session
-(`claude --continue`), or starts a first one when it has none; New session
+(`claude --continue`; `claude attach` when Claude Code runs that session in
+the background), or starts a first one when it has none; New session
 in the right-click menu always starts a fresh one. Beside each name, in
 parentheses, is what its Claude Code session is about: an open space's
 live session title, else the title of the folder's last session.
@@ -219,7 +220,8 @@ shown once since the app started. Right-click a project or space for New
 session, Resume last session (`claude --continue`), Sessions, Open terminal
 and Close; sessions open as tabs in that space. Sessions lists that
 folder's Claude Code sessions (read from `~/.claude/projects`), newest
-first by title: picking one resumes it (`claude --resume <id>`). Above them
+first by title: picking one resumes it (`claude --resume <id>`, or attaches
+to it when it runs in the background). Above them
 it lists the repo's cloud sessions: Claude Code has no command for that, so
 its own picker (`claude --teleport`) runs in a terminal nobody sees and its
 rows are read off the screen. Picking one presses the same keys there, and
