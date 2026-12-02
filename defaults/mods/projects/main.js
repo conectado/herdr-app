@@ -11,6 +11,8 @@ import { spaces, panes, terminals, machines, exec, hc, home, appHome, readTextFi
 
 // The root folder is the person's choice, kept with the other mod state.
 const ROOT = "projects.root";
+// A cloud session picked in its menu, for the panel to add: { title, at }.
+const ADD = "projects.cloud.add";
 const BLOCK = "projects";
 // Folders right under the root: "g" a repo, "d" a plain folder, each "s" after
 // it a repo inside that folder (a project of several repos). After a repo, a
@@ -123,6 +125,47 @@ function cloudRows(screen) {
     .filter(Boolean).map(([, n, updated, origin, title]) => ({ n: Number(n), updated, origin, title }));
 }
 
+// Claude Code has no command that lists cloud sessions: its own picker
+// (`claude --teleport`) runs in a terminal nobody sees and its rows are read
+// off the screen. In a repo it lists that repo's sessions, elsewhere all of
+// them. Fills `into`: { terminal, rows, state: "ready" | "trust" | "failed", message }.
+// The terminal is left running, at the picker: the caller presses its keys or ends it.
+async function openPicker(folder, argv, cx, into) {
+  Object.assign(into, { terminal: null, rows: [], state: "failed", message: "" });
+  let screen = "";
+  try {
+    const started = await hc(["run", "--bg", "--json", "--no-parent", "--cwd", folder, "--", ...argv, "--teleport"]);
+    if (started.code !== 0) throw new Error(started.stderr.trim() || started.stdout.trim() || "Cannot start Claude Code.");
+    into.terminal = JSON.parse(started.stdout).address;
+    for (let i = 0; i < 60; i++) {
+      await cx.sleep(500);
+      screen = (await hc(["read", into.terminal, "--lines", "80"])).stdout || screen;
+      const rows = cloudRows(screen);
+      if (rows.length && screen.includes("Select a session")) return Object.assign(into, { rows, state: "ready" });
+      // Claude Code asks before it works in a folder it hasn't been told to trust.
+      if (/trust this folder/i.test(screen)) return Object.assign(into, { state: "trust" });
+      if (i > 3 && !terminals().some((t) => t.address === into.terminal && t.state === "live")) break;
+    }
+  } catch (e) {
+    screen = String(e?.message ?? e);
+  }
+  // What Claude Code said instead: not signed in, no sessions.
+  into.message = screen.split("\n").map((line) => line.trim()).filter(Boolean).slice(-3).join(" ") || "Claude Code did not show its cloud sessions.";
+  return into;
+}
+
+const newId = () => Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+
+// Picks the picker's row `index`, then makes its terminal a new tab of the
+// space: labels put a terminal in a space, and an id Herdr doesn't know yet
+// makes a new one.
+async function adoptPicked(terminal, index, space) {
+  const pressed = await hc(["keys", terminal, ...Array(index).fill("down"), "enter"]);
+  if (pressed.code !== 0) throw new Error(pressed.stderr.trim() || "Cannot reach Claude Code's picker.");
+  const labeled = await hc(["label", terminal, `herdr.space=${space ?? `sp${newId()}`}`, `herdr.tab=tb${newId()}`]);
+  if (labeled.code !== 0) throw new Error(labeled.stderr.trim() || "Cannot add it to the space.");
+}
+
 const ago = (s) => {
   const d = Date.now() / 1000 - s;
   return d < 3600 ? `${Math.max(1, Math.round(d / 60))}m` : d < 86400 ? `${Math.round(d / 3600)}h` : d < 86400 * 60 ? `${Math.round(d / 86400)}d` : `${Math.round(d / 86400 / 30)}mo`;
@@ -167,6 +210,8 @@ export default class Projects extends View {
     this.projects = [];
     this.argv = ["claude"];
     this.tracked = new Map();
+    this.cloud = { rows: [] };
+    this.added = shared(ADD)?.at; // one picked before this start is not picked again
     if (checking()) return;
     this.scan(cx);
     // New checkouts show up without asking; only while someone can see them.
@@ -301,31 +346,12 @@ export default class Projects extends View {
     open(space?.folder ?? project.path, space?.id, [...argv, "--resume", session.id]);
   }
 
-  // Claude Code has no command that lists cloud sessions: its own picker
-  // (`claude --teleport`, the repo's sessions) runs in a terminal nobody sees,
-  // and its rows are read off the screen. Picking one presses the same keys
-  // there, and that terminal becomes a tab of the space.
+  // The dialog's picker is the repo's own: picking a row presses the same
+  // keys there, and that terminal becomes a tab of the space.
   async loadCloud(folder, argv, cx) {
     const cloud = this.cloud;
-    let screen = "";
-    try {
-      const started = await hc(["run", "--bg", "--json", "--no-parent", "--cwd", folder, "--", ...argv, "--teleport"]);
-      if (started.code !== 0) throw new Error(started.stderr.trim() || started.stdout.trim() || "Cannot start Claude Code.");
-      cloud.terminal = JSON.parse(started.stdout).address;
-      for (let i = 0; i < 60 && cloud.state === "loading"; i++) {
-        await cx.sleep(500);
-        screen = (await hc(["read", cloud.terminal, "--lines", "80"])).stdout || screen;
-        const rows = cloudRows(screen);
-        if (rows.length && screen.includes("Select a session")) { cloud.rows = rows; cloud.state = "ready"; }
-        else if (i > 3 && !terminals().some((t) => t.address === cloud.terminal && t.state === "live")) break;
-      }
-    } catch (e) {
-      screen = String(e?.message ?? e);
-    }
-    if (cloud.state === "ready") return;
-    cloud.state = "failed";
-    // What Claude Code said instead: not signed in, no sessions for this repo, not a repo.
-    cloud.message = screen.split("\n").map((line) => line.trim()).filter(Boolean).slice(-3).join(" ") || "Claude Code did not show its cloud sessions.";
+    await openPicker(folder, argv, cx, cloud);
+    if (cloud.state === "trust") Object.assign(cloud, { state: "failed", message: "Claude Code asks to trust this folder first: start a session here once." });
   }
 
   attach(row, cx) {
@@ -334,14 +360,8 @@ export default class Projects extends View {
     cloud.busy = true;
     cx.spawn(async (cx) => {
       const { space } = props().sessions;
-      const id = () => Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
       try {
-        const steps = cloud.rows.indexOf(row);
-        const pressed = await hc(["keys", cloud.terminal, ...Array(steps).fill("down"), "enter"]);
-        if (pressed.code !== 0) throw new Error(pressed.stderr.trim() || "Cannot reach Claude Code's picker.");
-        // Labels put a terminal in a space: an id Herdr doesn't know yet makes a new one.
-        const labeled = await hc(["label", cloud.terminal, `herdr.space=${space?.id ?? `sp${id()}`}`, `herdr.tab=tb${id()}`]);
-        if (labeled.code !== 0) throw new Error(labeled.stderr.trim() || "Cannot add it to the space.");
+        await adoptPicked(cloud.terminal, cloud.rows.indexOf(row), space?.id);
         cloud.adopted = true;
         if (space?.id) run("space.select", { id: space.id });
         closeOverlay(props().overlay);
@@ -350,6 +370,50 @@ export default class Projects extends View {
         cloud.busy = false;
         cx.notify();
       }
+    });
+  }
+
+  // The panel's list is everyone's: every cloud session, read from the picker
+  // run in the projects folder, which is no repo. Its terminal ends at once.
+  refreshCloud(cx) {
+    const cloud = this.cloud, root = shared(ROOT);
+    if (cloud.loading || typeof root !== "string" || !root) return;
+    cloud.loading = true;
+    cx.spawn(async (cx) => {
+      const got = {};
+      await openPicker(root, this.argv, cx, got);
+      if (got.terminal) await hc(["kill", got.terminal]);
+      this.cloud = { ...got, at: Date.now(), loading: false, all: cloud.all };
+      cx.notify();
+    });
+  }
+
+  // Adds a cloud session to the shown space: the picker again, this time in
+  // the space's folder, where Claude Code lists only that repo's sessions. A
+  // session of another repo isn't among them, and is refused here.
+  addCloud(title, cx) {
+    const space = spaces().find((s) => s.active && !s.machine), folder = space && place(space, panes());
+    if (!folder) return notify({ title: "Open a space first", body: "A cloud session is added to the space you are in.", level: "warning" });
+    if (this.adding) return;
+    this.adding = title;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const got = {};
+      try {
+        await openPicker(folder, this.argv, cx, got);
+        const index = got.rows.findIndex((row) => row.title === title);
+        if (got.state !== "ready" || index < 0) {
+          throw new Error(got.state === "trust" ? "Claude Code asks to trust this folder first: start a session here once."
+            : got.state === "ready" || !got.message ? `It is not a session of ${space.name}'s repository. Open a space in its project and add it there.` : got.message);
+        }
+        await adoptPicked(got.terminal, index, space.id);
+        got.terminal = null;
+      } catch (e) {
+        notify({ title: `Couldn't add "${title}"`, body: String(e?.message ?? e), level: "warning" });
+      }
+      if (got.terminal) await hc(["kill", got.terminal]);
+      this.adding = null;
+      cx.notify();
     });
   }
 
@@ -419,7 +483,7 @@ export default class Projects extends View {
 
   menu() {
     const t = theme(), { menu, overlay } = props();
-    const list = menuItems(menu);
+    const list = menu.cloud ? [{ label: "Add to space", icon: "plus", action: () => setShared(ADD, { title: menu.cloud.title, at: Date.now() }) }] : menuItems(menu);
     const pick = (i) => { closeOverlay(overlay); list[i].action(); };
     return v_flex().id("project-menu").track_focus(this.handle).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .on_key_down((e, cx) => {
@@ -430,13 +494,17 @@ export default class Projects extends View {
         else return;
         cx.notify();
       })
-      .child(div().px(8).py(5).text_size(11).text_color(t.dim).truncate().child(menu.space?.name ? `${menu.project.name} / ${menu.space.name}` : menu.project.name))
+      .child(div().px(8).py(5).text_size(11).text_color(t.dim).truncate().child(menu.cloud ? menu.cloud.title : menu.space?.name ? `${menu.project.name} / ${menu.space.name}` : menu.project.name))
       .children(list.map((it, i) => v_flex()
         .when(Boolean(it.separated), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
         .child(h_flex().id(`mi-${i}`).h(31).px(8).gap(9).rounded(7).items_center().text_color(t.foreground)
           .when(i === this.at, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
           .on_click(() => pick(i))
           .child(icon(it.icon).text_color(t.muted)).child(div().flex_1().child(it.label)))));
+  }
+
+  cloudMenu(row) {
+    openOverlay({ mod: "projects", kind: "popup", width: 230, props: { menu: { cloud: { title: row.title } } } });
   }
 
   openMenu(project, entry) {
@@ -489,6 +557,11 @@ export default class Projects extends View {
     const all = panes();
     const groups = this.projects.map((project) => ({ project, list: checkoutsOf(project, this.wt, all) }));
     if (!checking()) this.track(groups, cx);
+    // Cloud sessions are asked for when the column is first seen, then every ten minutes while it shows.
+    const cloud = this.cloud;
+    if (!checking() && root && !this.hidden && (cloud.at === undefined || window()?.active !== false) && Date.now() - (cloud.at ?? 0) > 600000) { cloud.at = Date.now(); this.refreshCloud(cx); }
+    const wanted = shared(ADD);
+    if (!checking() && wanted?.at && wanted.at !== this.added) { this.added = wanted.at; this.addCloud(wanted.title, cx); }
     const working = (g) => g.list.some((entry) => entry.space);
     const active = groups.filter(working), rest = groups.filter((g) => !working(g));
     const button = (id, name, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6)
@@ -512,6 +585,24 @@ export default class Projects extends View {
       : v_flex().id("projects-list").flex_1().min_h(0).px(6).pb(6).gap(1).overflow_y_scrollbar()
         .child(section("Working on")).children(active.flatMap((g) => this.rows(g.project, g.list, t)))
         .when(active.length === 0, (el) => el.child(div().flex_none().px(10).py(4).text_size(12).text_color(t.dim).child("Nothing open. Click a project to start.")))
+        .child(h_flex().flex_none().pl(10).pr(2).pt(10).pb(2).items_center()
+          .child(div().flex_1().text_size(11).text_color(t.dim).child("Cloud sessions"))
+          .child(div().id("projects-cloud-refresh").size(20).flex_none().flex().items_center().justify_center().rounded(5).text_color(t.dim)
+            .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Ask Claude Code again").on_click((_e, cx) => this.refreshCloud(cx))
+            .child(cloud.loading ? svg("mods/workspace-chrome/spinner.svg").size(12).spin(900) : icon("clock", 12))))
+        .when(cloud.state === "trust", (el) => el.child(h_flex().id("projects-cloud-trust").flex_none().mx(4).px(6).py(5).rounded(7).text_size(12).text_color(t.muted)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => open(root, null, this.argv))
+          .child(`Claude Code asks to trust ${tilde(root)} first. Click to open it there, accept, then ask again.`)))
+        .when(cloud.state === "failed", (el) => el.child(div().flex_none().px(10).py(4).text_size(12).text_color(t.dim).child(cloud.message)))
+        .when(!cloud.state && cloud.loading, (el) => el.child(div().flex_none().px(10).py(4).text_size(12).text_color(t.dim).child("Asking Claude Code…")))
+        .children((cloud.all ? cloud.rows : cloud.rows.slice(0, 5)).map((row) => h_flex().id(`project-cloud-${row.n}`).h(28).flex_none().pl(10).pr(10).gap(8).rounded(7).items_center()
+          .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(`${row.title} · ${row.origin}`)
+          .on_click(() => this.cloudMenu(row)).on_mouse_down("right", (e, cx) => { stop(e, cx); this.cloudMenu(row); })
+          .child(div().flex_1().min_w(0).truncate().child(row.title))
+          .child(this.adding === row.title ? svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().spin(900) : div().flex_none().text_size(11).text_color(t.dim).child(row.updated.replace(/ ago$/, "")))))
+        .when(cloud.rows.length > 5, (el) => el.child(div().id("projects-cloud-more").flex_none().px(10).py(4).rounded(7).text_size(11.5).text_color(t.dim)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { cloud.all = !cloud.all; cx.notify(); })
+          .child(cloud.all ? "Show fewer" : `Show ${cloud.rows.length - 5} more`)))
         .when(rest.length > 0, (el) => el.child(section("Other projects")).children(rest.flatMap((g) => this.rows(g.project, g.list, t))));
     return v_flex().id("projects").size_full().min_w(0).bg(t.chrome).text_size(12.5).child(head).child(body);
   }

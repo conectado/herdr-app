@@ -221,6 +221,14 @@ it lists the repo's cloud sessions: Claude Code has no command for that, so
 its own picker (`claude --teleport`) runs in a terminal nobody sees and its
 rows are read off the screen. Picking one presses the same keys there, and
 that terminal becomes a tab of the space; closing the dialog ends it.
+The column itself lists every cloud session under Cloud sessions, between
+the open projects and the rest: asked for when the column first shows,
+every ten minutes while it does, and with the button beside the heading
+(the same picker, run in the projects folder, which is no repo; if Claude
+Code doesn't trust that folder yet, the list says so). Click or right-click
+one for Add to space: it joins the shown space as a tab, through the picker
+run in that space's folder, so a session of another repository is refused
+with a toast.
 `programs.json`'s `claude.run` changes
 how Claude Code starts. Personal layouts can use the `projects` mod as a block.
 
