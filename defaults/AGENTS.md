@@ -210,8 +210,10 @@ space closes, from anywhere, its worktrees are removed without force and a
 toast says so: branches always stay, and a worktree with uncommitted or
 untracked files stays too. Worktrees made elsewhere are never removed. This needs the Projects column to have been
 shown once since the app started. Right-click a project or space for New
-session, Resume session (`claude --continue`), Open terminal and Close;
-sessions open as tabs in that space. `programs.json`'s `claude.run` changes
+session, Resume last session (`claude --continue`), Sessions, Open terminal
+and Close; sessions open as tabs in that space. Sessions lists that
+folder's Claude Code sessions (read from `~/.claude/projects`), newest
+first by title: picking one resumes it (`claude --resume <id>`). `programs.json`'s `claude.run` changes
 how Claude Code starts. Personal layouts can use the `projects` mod as a block.
 
 Under Settings > Look, Pane gaps sets the space between split panes

@@ -88,12 +88,36 @@ function menuItems({ project, space, argv }) {
   const folder = space?.folder ?? project.path, id = space?.id;
   return [
     { label: "New session", icon: "plus", action: () => open(folder, id, argv) },
-    { label: "Resume session", icon: "clock", action: () => open(folder, id, [...argv, "--continue"]) },
+    { label: "Resume last session", icon: "clock", action: () => open(folder, id, [...argv, "--continue"]) },
+    { label: "Sessions…", icon: "layers", action: () => openOverlay({ mod: "projects", kind: "dialog", width: 560, height: 440, props: { sessions: { project, space, argv } } }) },
     { label: "Open terminal", icon: "terminal", action: () => open(folder, id) },
     ...(project.repos.length ? [{ label: "New space", icon: "git-branch", separated: true, action: () => create(project, argv) }] : []),
     ...(id ? [{ label: space.managed ? "Close and remove worktree" : "Close space", icon: "x", separated: !project.repos.length, action: () => run("space.close", { id, confirmed: true }) }] : []),
   ];
 }
+
+// Claude Code keeps a folder's sessions in ~/.claude/projects/<the path with
+// every other character a dash>/<id>.jsonl, the title in "ai-title" records
+// (a name the person gave in "custom-title"). Newest first, "id\tmtime\ttitle".
+const SESSIONS = 'cd "$1" 2>/dev/null || exit 0; ls -t -- *.jsonl 2>/dev/null | head -40 | while IFS= read -r f; do '
+  + 'title() { grep -o "\\"$1\\":\\"[^\\"\\\\]*\\(\\\\.[^\\"\\\\]*\\)*\\"" "$f" | tail -1 | cut -d: -f2-; }; '
+  + 't=$(title customTitle); [ -n "$t" ] || t=$(title aiTitle); printf "%s\\t%s\\t%s\\n" "${f%.jsonl}" "$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")" "$t"; done';
+
+async function sessionsIn(folder) {
+  const r = await exec("sh", ["-c", SESSIONS, "sessions", `${home()}/.claude/projects/${folder.replace(/[^A-Za-z0-9]/g, "-")}`]);
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot read the sessions.");
+  return r.stdout.split("\n").filter(Boolean).map((line) => {
+    const [id, at, ...rest] = line.split("\t");
+    let title = "";
+    try { title = JSON.parse(rest.join("\t")); } catch {}
+    return { id, at: Number(at) || 0, title: title || "Untitled session" };
+  });
+}
+
+const ago = (s) => {
+  const d = Date.now() / 1000 - s;
+  return d < 3600 ? `${Math.max(1, Math.round(d / 60))}m` : d < 86400 ? `${Math.round(d / 3600)}h` : d < 86400 * 60 ? `${Math.round(d / 86400)}d` : `${Math.round(d / 86400 / 30)}mo`;
+};
 
 function create(project, argv) {
   openOverlay({ mod: "projects", kind: "dialog", width: 440, height: 230, props: { create: { project, argv } } });
@@ -106,6 +130,17 @@ export default class Projects extends View {
     if (p.menu) {
       this.at = 0;
       this.handle.focus();
+      return;
+    }
+    if (p.sessions) {
+      this.at = 0;
+      this.handle.focus();
+      if (checking()) return;
+      cx.spawn(async (cx) => {
+        try { this.sessions = await sessionsIn(p.sessions.space?.folder ?? p.sessions.project.path); }
+        catch (e) { this.sessions = []; this.error = String(e?.message ?? e); }
+        cx.notify();
+      });
       return;
     }
     if (p.create) {
@@ -238,6 +273,40 @@ export default class Projects extends View {
     });
   }
 
+  resume(session) {
+    const { project, space, argv } = props().sessions;
+    if (!session) return;
+    closeOverlay(props().overlay);
+    open(space?.folder ?? project.path, space?.id, [...argv, "--resume", session.id]);
+  }
+
+  sessionList() {
+    const t = theme(), { project, space } = props().sessions, overlay = props().overlay, list = this.sessions;
+    const where = space?.name ? `${project.name} / ${space.name}` : project.name;
+    return v_flex().id("project-sessions").track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        const n = list?.length ?? 0;
+        if (e.key === "escape") closeOverlay(overlay);
+        else if (e.key === "enter") this.resume(list?.[this.at]);
+        else if ((e.key === "down" || e.key === "up") && n) this.at = (this.at + (e.key === "down" ? 1 : n - 1)) % n;
+        else return;
+        cx.stop_propagation();
+        cx.notify();
+      })
+      .size_full().p(16).gap(10).bg(t.popover).text_size(13).text_color(t.foreground)
+      .child(h_flex().items_center().child(div().flex_1().min_w(0).truncate().font_semibold().child(`Claude Code sessions in ${where}`))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child("Esc")))
+      .when(list === undefined, (el) => el.child(div().text_color(t.muted).child("…")))
+      .when(Boolean(this.error), (el) => el.child(div().text_color(t.blocked).child(this.error)))
+      .when(list?.length === 0, (el) => el.child(div().text_color(t.muted).child("No sessions here yet.")))
+      .when(Boolean(list?.length), (el) => el.child(v_flex().id("project-session-rows").flex_1().min_h(0).gap(1).overflow_y_scrollbar()
+        .children(list.map((s, i) => h_flex().id(`session-${s.id}`).h(34).flex_none().px(10).gap(10).rounded(7).items_center().cursor_pointer()
+          .when(i === this.at, (row) => row.bg(t.selected)).when(i !== this.at, (row) => row.hover((st) => st.bg(t.hover)))
+          .on_click(() => this.resume(s))
+          .child(div().flex_1().min_w(0).truncate().child(s.title))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(ago(s.at)))))));
+  }
+
   dialog() {
     const t = theme(), { project } = props().create, overlay = props().overlay;
     const button = (id, text, primary, action) => h_flex().id(id).h(32).px(14).items_center().rounded(8)
@@ -323,6 +392,7 @@ export default class Projects extends View {
     const p = props() ?? {};
     if (p.menu) return this.menu();
     if (p.create) return this.dialog();
+    if (p.sessions) return this.sessionList();
     const t = theme(), root = shared(ROOT);
     this.hidden = (function find(n) { return !n ? null : n.id === BLOCK ? n : (n.children ?? []).map(find).find(Boolean) ?? null; })(layout())?.hidden === true;
     if (root !== this.root && !checking()) this.scan(cx);
@@ -350,8 +420,9 @@ export default class Projects extends View {
       : this.error ? note(this.error)
       : this.projects.length === 0 ? note("No folders here.")
       : v_flex().id("projects-list").flex_1().min_h(0).px(6).pb(6).gap(1).overflow_y_scrollbar()
-        .when(active.length > 0, (el) => el.child(section("Working on")).children(active.flatMap((g) => this.rows(g.project, g.list, t))))
-        .when(rest.length > 0, (el) => el.child(section(active.length ? "Other projects" : "All projects")).children(rest.flatMap((g) => this.rows(g.project, g.list, t))));
+        .child(section("Working on")).children(active.flatMap((g) => this.rows(g.project, g.list, t)))
+        .when(active.length === 0, (el) => el.child(div().flex_none().px(10).py(4).text_size(12).text_color(t.dim).child("Nothing open. Click a project to start.")))
+        .when(rest.length > 0, (el) => el.child(section("Other projects")).children(rest.flatMap((g) => this.rows(g.project, g.list, t))));
     return v_flex().id("projects").size_full().min_w(0).bg(t.chrome).text_size(12.5).child(head).child(body);
   }
 }
