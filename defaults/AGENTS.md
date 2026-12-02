@@ -204,7 +204,9 @@ its spaces beneath it: click one to go there. Clicking a project goes to
 the space in its own checkout, or opens a new space there. A space opened
 by a click resumes the folder's last Claude Code session
 (`claude --continue`), or starts a first one when it has none; New session
-in the right-click menu always starts a fresh one.
+in the right-click menu always starts a fresh one. Beside each name, in
+parentheses, is what its Claude Code session is about: an open space's
+live session title, else the title of the folder's last session.
 Every further space of a project is a git worktree: the + on its row (New
 space in its menu) asks for a branch, adds a worktree of each of its repos
 at `<worktrees.directory>/<project>/<branch>` (one folder per repo inside

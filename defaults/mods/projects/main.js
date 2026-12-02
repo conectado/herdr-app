@@ -118,6 +118,30 @@ async function sessionsIn(folder) {
   });
 }
 
+// The title of each folder's latest Claude Code session: one line per folder,
+// the JSON string as the session file has it, or empty.
+const TITLES = 'for d in "$@"; do f=$(ls -t -- "$d"/*.jsonl 2>/dev/null | head -1); t=; if [ -n "$f" ]; then for k in customTitle aiTitle; do '
+  + '[ -n "$t" ] || t=$(grep -o "\\"$k\\":\\"[^\\"\\\\]*\\(\\\\.[^\\"\\\\]*\\)*\\"" "$f" | tail -1 | cut -d: -f2-); done; fi; printf "%s\\n" "$t"; done';
+
+async function latestTitles(folders) {
+  const titles = new Map();
+  if (!folders.length) return titles;
+  const r = await exec("sh", ["-c", TITLES, "titles", ...folders.map(sessionsDir)]);
+  r.stdout.split("\n").slice(0, folders.length).forEach((line, i) => {
+    try { if (line) titles.set(folders[i], JSON.parse(line)); } catch {}
+  });
+  return titles;
+}
+
+// What a space's Claude Code session calls itself now: its terminal's title,
+// less the status glyph, unless that is only a path or the program's name.
+function liveTitle(space, all) {
+  const tabs = new Set(space.tabs.map((tab) => tab.id));
+  const lead = all.find((p) => tabs.has(p.tab) && p.program?.agent);
+  const raw = (lead?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, "").trim();
+  return raw && !/^[~/]|^[A-Za-z]:\\/.test(raw) && raw !== lead.terminal && raw !== lead.program.name && raw.toLowerCase() !== lead.program.key ? raw : "";
+}
+
 // The rows of Claude Code's cloud session picker, as it draws them:
 // " ❯ 1. 11h ago  Remote Control  The session's title".
 function cloudRows(screen) {
@@ -251,7 +275,13 @@ export default class Projects extends View {
       } catch (e) {
         error = String(e?.message ?? e);
       }
+      // A session's folder is the checkout, or the folder holding a project's several.
+      const folders = [...new Set(projects.flatMap((p) => [p.path, ...p.trees, ...p.trees.filter((tree) => this.wt && inside(tree, `${this.wt}/${p.name}`) && tree !== `${this.wt}/${p.name}`)
+        .map((tree) => `${this.wt}/${p.name}/${tree.slice(this.wt.length + p.name.length + 2).split("/")[0]}`)]))];
+      let titles = this.titles ?? new Map();
+      try { titles = await latestTitles(folders); } catch {}
       if (this.root !== root) return;
+      this.titles = titles;
       this.projects = projects;
       this.error = error;
       cx.notify();
@@ -514,6 +544,12 @@ export default class Projects extends View {
 
   // A project with its spaces and its worktrees under it.
   rows(project, list, t) {
+    const all = panes(), titles = this.titles ?? new Map();
+    // A name, then what its session is about, dimmer and first to give way.
+    const named = (name, title, strong = false) => [
+      div().flex_shrink_0().max_w(170).truncate().when(strong, (el) => el.font_medium()).child(name),
+      div().flex_1().min_w(0).truncate().text_color(t.dim).child(title ? `(${title})` : ""),
+    ];
     const live = list.filter((entry) => entry.space), own = live.find((entry) => !entry.name);
     const status = ["blocked", "done", "working", "idle"].find((s) => live.some((entry) => entry.space.status === s));
     const head = h_flex().id(`project-${project.path}`).h(30).flex_none().pl(10).pr(6).gap(8).rounded(7).items_center()
@@ -523,7 +559,7 @@ export default class Projects extends View {
       .on_click((_e, cx) => (own ? run("space.select", { id: own.space.id }) : this.start(project.path, cx)))
       .on_mouse_down("right", (e, cx) => { stop(e, cx); this.openMenu(project, own); })
       .child(icon(project.repos.length ? "git-branch" : "folder").text_color(t.dim))
-      .child(div().flex_1().min_w(0).truncate().when(live.length > 0, (el) => el.font_medium()).child(project.name))
+      .children(named(project.name, live.length ? "" : titles.get(project.path), live.length > 0))
       .when(Boolean(status) && live.every((entry) => !entry.space.active), (el) => el.child(div().size(6).rounded(3).flex_none().bg(t[status])))
       .when(project.repos.length > 0, (el) => el.child(div().id(`project-new-${project.path}`).size(22).flex_none().flex().items_center().justify_center().rounded(5)
         .text_color(t.dim).hover((s) => s.bg(t.raised).text_color(t.foreground)).tooltip("New space (a worktree)")
@@ -535,13 +571,13 @@ export default class Projects extends View {
         .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(`Resume the last session in ${tilde(entry.folder)}`)
         .on_click((_e, cx) => this.start(entry.folder, cx))
         .on_mouse_down("right", (e, cx) => { stop(e, cx); this.openMenu(project, entry); })
-        .child(div().flex_1().min_w(0).truncate().child(entry.name));
+        .children(named(entry.name, titles.get(entry.folder)));
       return h_flex().id(`project-space-${space.id}`).h(28).flex_none().pl(30).pr(10).gap(8).rounded(7).items_center()
         .text_color(space.active ? t.foreground : t.muted).when(space.active, (el) => el.bg(t.selected))
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tilde(entry.folder))
         .on_click(() => run("space.select", { id: space.id }))
         .on_mouse_down("right", (e, cx) => { stop(e, cx); this.openMenu(project, entry); })
-        .child(div().flex_1().min_w(0).truncate().child(entry.name ?? space.branch ?? "main checkout"))
+        .children(named(entry.name ?? space.branch ?? "main checkout", liveTitle(space, all) || titles.get(entry.folder)))
         .when(Boolean(space.status), (el) => el.child(div().size(6).rounded(3).flex_none().bg(t[space.status] ?? t.idle)));
     })];
   }
