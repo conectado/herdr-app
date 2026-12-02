@@ -197,7 +197,9 @@ The Projects button in the tab bar (or Toggle projects in the palette,
 `layout.toggle {id: "projects"}`) shows a column beside the sidebar: the
 folders under one root folder, chosen there once and kept in shared
 `"projects.root"`. A plain folder holding repos is one project of several
-repos. Projects with open spaces come first, under Working on, each with
+repos. A repo's worktrees, wherever they sit, are listed under its project
+rather than as projects of their own: click one nobody is in to start
+Claude Code there. Projects with open spaces come first, under Working on, each with
 its spaces beneath it: click one to go there. Clicking a project goes to
 the space in its own checkout, or starts Claude Code in a new space there.
 Every further space of a project is a git worktree: the + on its row (New
@@ -206,7 +208,7 @@ at `<worktrees.directory>/<project>/<branch>` (one folder per repo inside
 it for a project of several) and starts Claude Code there. When such a
 space closes, from anywhere, its worktrees are removed without force and a
 toast says so: branches always stay, and a worktree with uncommitted or
-untracked files stays too. This needs the Projects column to have been
+untracked files stays too. Worktrees made elsewhere are never removed. This needs the Projects column to have been
 shown once since the app started. Right-click a project or space for New
 session, Resume session (`claude --continue`), Open terminal and Close;
 sessions open as tabs in that space. `programs.json`'s `claude.run` changes

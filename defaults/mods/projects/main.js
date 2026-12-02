@@ -13,8 +13,11 @@ import { spaces, panes, terminals, machines, exec, home, appHome, readTextFile, 
 const ROOT = "projects.root";
 const BLOCK = "projects";
 // Folders right under the root: "g" a repo, "d" a plain folder, each "s" after
-// it a repo inside that folder (a project of several repos).
-const SCAN = 'for d in "$1"/*/; do d=${d%/}; [ -d "$d" ] || continue; n=${d##*/}; if [ -e "$d/.git" ]; then printf "g\\0%s\\0" "$n"; else printf "d\\0%s\\0" "$n"; for s in "$d"/*/; do s=${s%/}; [ -e "$s/.git" ] && printf "s\\0%s\\0" "${s##*/}"; done; fi; done; test -d "$1"';
+// it a repo inside that folder (a project of several repos). After a repo, a
+// "w" for each of its worktrees still on disk (git keeps their paths in
+// .git/worktrees/<name>/gitdir, absolute or relative to that folder).
+const SCAN = 't() { for g in "$1/.git/worktrees"/*/gitdir; do [ -f "$g" ] || continue; p=; IFS= read -r p < "$g" || [ -n "$p" ] || continue; case "$p" in /*) p=${p%/.git} ;; *) p=$(cd "${g%/*}/${p%/.git}" 2>/dev/null && pwd) || continue ;; esac; [ -d "$p" ] && printf "w\\0%s\\0" "$p"; done; }; '
+  + 'for d in "$1"/*/; do d=${d%/}; [ -d "$d" ] || continue; n=${d##*/}; if [ -e "$d/.git" ]; then printf "g\\0%s\\0" "$n"; t "$d"; else printf "d\\0%s\\0" "$n"; for s in "$d"/*/; do s=${s%/}; [ -e "$s/.git" ] && printf "s\\0%s\\0" "${s##*/}" && t "$s"; done; fi; done; test -d "$1"';
 
 const icon = (name, size = 14) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
@@ -45,21 +48,33 @@ function place(s, all) {
   return all.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder || null;
 }
 
-// A project's spaces: { space, name, folder }, its own checkout (name null) first.
+// A project's checkouts and the spaces in them: { name, folder, managed, space }.
+// Its own checkout (name null) comes first and shows only with a space; each
+// worktree shows once per space in it, or once without one. `managed` ones
+// are under <worktrees.directory>/<project>, where this mod makes and removes them.
 // A worktree space stays one while its first terminal wanders elsewhere.
-function spacesOf(project, wt, all) {
+function checkoutsOf(project, wt, all) {
   const base = wt && `${wt}/${project.name}`;
-  const out = [];
+  const managed = (path) => Boolean(base) && path !== base && inside(path, base);
+  const trees = new Map();
+  for (const path of project.trees) {
+    const name = managed(path) ? path.slice(base.length + 1).split("/")[0] : path.split("/").at(-1);
+    const folder = managed(path) ? `${base}/${name}` : path;
+    trees.set(folder, { name, folder, managed: managed(path) });
+  }
+  const out = [], used = new Set();
   for (const space of spaces()) {
     if (space.machine) continue;
-    const at = place(space, all);
-    const tree = base && [at, space.folder].find((p) => p && p !== base && inside(p, base));
-    if (tree) {
-      const name = tree.slice(base.length + 1).split("/")[0];
-      out.push({ space, name, folder: `${base}/${name}` });
-    } else if (at && inside(at, project.path)) out.push({ space, name: null, folder: project.path });
+    const at = place(space, all), places = [at, space.folder].filter(Boolean);
+    // The deepest worktree wins: one may sit inside the project folder.
+    const tree = [...trees.values()].filter((c) => places.some((p) => inside(p, c.folder))).sort((a, b) => b.folder.length - a.folder.length)[0];
+    const fresh = !tree && places.find(managed); // made a moment ago, not scanned yet
+    if (tree) { used.add(tree.folder); out.push({ ...tree, space }); }
+    else if (fresh) { const name = fresh.slice(base.length + 1).split("/")[0]; out.push({ name, folder: `${base}/${name}`, managed: true, space }); }
+    else if (at && inside(at, project.path)) out.push({ name: null, folder: project.path, managed: false, space });
   }
-  return out.sort((a, b) => Number(Boolean(a.name)) - Number(Boolean(b.name)));
+  for (const tree of trees.values()) if (!used.has(tree.folder)) out.push({ ...tree, space: null });
+  return out.sort((a, b) => Number(Boolean(a.name)) - Number(Boolean(b.name)) || Number(!a.space) - Number(!b.space) || (a.name ?? "").localeCompare(b.name ?? ""));
 }
 
 // A terminal in a folder: a tab in the space already there, or a new space.
@@ -76,7 +91,7 @@ function menuItems({ project, space, argv }) {
     { label: "Resume session", icon: "clock", action: () => open(folder, id, [...argv, "--continue"]) },
     { label: "Open terminal", icon: "terminal", action: () => open(folder, id) },
     ...(project.repos.length ? [{ label: "New space", icon: "git-branch", separated: true, action: () => create(project, argv) }] : []),
-    ...(id ? [{ label: space.name ? "Close and remove worktree" : "Close space", icon: "x", separated: !project.repos.length, action: () => run("space.close", { id, confirmed: true }) }] : []),
+    ...(id ? [{ label: space.managed ? "Close and remove worktree" : "Close space", icon: "x", separated: !project.repos.length, action: () => run("space.close", { id, confirmed: true }) }] : []),
   ];
 }
 
@@ -134,8 +149,13 @@ export default class Projects extends View {
           const kind = fields[i], name = fields[i + 1];
           // repos: "" is the project folder itself, else folders inside it.
           if (kind === "s") projects.at(-1).repos.push(name);
-          else projects.push({ name, path: `${root}/${name}`, repos: kind === "g" ? [""] : [] });
+          else if (kind === "w") projects.at(-1).trees.push(name);
+          else projects.push({ name, path: `${root}/${name}`, repos: kind === "g" ? [""] : [], trees: [] });
         }
+        // A worktree is part of its repo's project, wherever it sits.
+        const trees = new Set(projects.flatMap((p) => p.trees));
+        projects = projects.filter((p) => !(p.repos[0] === "" && trees.has(p.path)));
+        for (const p of projects) p.repos = p.repos.filter((repo) => !repo || !trees.has(`${p.path}/${repo}`));
       } catch (e) {
         error = String(e?.message ?? e);
       }
@@ -161,8 +181,8 @@ export default class Projects extends View {
     if (local && local.layout !== "ready") return;
     const all = panes(), open = new Set(spaces().map((s) => s.id));
     for (const { project, list } of groups) {
-      for (const { space, name, folder } of list) {
-        if (!name) continue;
+      for (const { space, name, folder, managed } of list) {
+        if (!space || !managed) continue;
         const tabs = new Set(space.tabs.map((tab) => tab.id));
         this.tracked.set(space.id, { project, name, folder, terminals: all.filter((p) => p.terminal && tabs.has(p.tab)).map((p) => p.terminal) });
       }
@@ -189,6 +209,7 @@ export default class Projects extends View {
     if (!errors.length && project.repos.some(Boolean)) await exec("rmdir", [folder]);
     if (errors.length) notify({ title: `Kept the worktree ${name}`, body: `${tilde(folder)} still has work in it: ${errors[0]}`, level: "warning" });
     else notify({ title: `Removed the worktree ${name}`, body: `${project.name}: its branch is kept.` });
+    this.scan(cx);
   }
 
   createSpace(cx) {
@@ -260,27 +281,34 @@ export default class Projects extends View {
   }
 
   openMenu(project, entry) {
-    const space = entry && { id: entry.space.id, name: entry.name, folder: entry.folder };
+    const space = entry && { id: entry.space?.id, name: entry.name, folder: entry.folder, managed: entry.managed };
     openOverlay({ mod: "projects", kind: "popup", width: 230, props: { menu: { project, space, argv: this.argv } } });
   }
 
-  // A project and, when it is being worked on, its spaces under it.
+  // A project with its spaces and its worktrees under it.
   rows(project, list, t) {
-    const own = list.find((entry) => !entry.name), status = ["blocked", "done", "working", "idle"].find((s) => list.some((entry) => entry.space.status === s));
+    const live = list.filter((entry) => entry.space), own = live.find((entry) => !entry.name);
+    const status = ["blocked", "done", "working", "idle"].find((s) => live.some((entry) => entry.space.status === s));
     const head = h_flex().id(`project-${project.path}`).h(30).flex_none().pl(10).pr(6).gap(8).rounded(7).items_center()
-      .text_color(list.length ? t.foreground : t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .tooltip(list.length ? tilde(project.path) : `Start a session in ${tilde(project.path)}`)
-      // Its own checkout first: go there, or start working there.
-      .on_click(() => (own ? run("space.select", { id: own.space.id }) : list.length ? run("space.select", { id: list[0].space.id }) : open(project.path, null, this.argv)))
+      .text_color(live.length ? t.foreground : t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(own ? tilde(project.path) : `Start a session in ${tilde(project.path)}`)
+      // Its own checkout: go there, or start working there.
+      .on_click(() => (own ? run("space.select", { id: own.space.id }) : open(project.path, null, this.argv)))
       .on_mouse_down("right", (e, cx) => { stop(e, cx); this.openMenu(project, own); })
       .child(icon(project.repos.length ? "git-branch" : "folder").text_color(t.dim))
-      .child(div().flex_1().min_w(0).truncate().when(list.length > 0, (el) => el.font_medium()).child(project.name))
-      .when(list.length > 0 && Boolean(status) && list.every((entry) => !entry.space.active), (el) => el.child(div().size(6).rounded(3).flex_none().bg(t[status])))
+      .child(div().flex_1().min_w(0).truncate().when(live.length > 0, (el) => el.font_medium()).child(project.name))
+      .when(Boolean(status) && live.every((entry) => !entry.space.active), (el) => el.child(div().size(6).rounded(3).flex_none().bg(t[status])))
       .when(project.repos.length > 0, (el) => el.child(div().id(`project-new-${project.path}`).size(22).flex_none().flex().items_center().justify_center().rounded(5)
         .text_color(t.dim).hover((s) => s.bg(t.raised).text_color(t.foreground)).tooltip("New space (a worktree)")
         .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); create(project, this.argv); }).child(icon("plus", 13))));
     return [head, ...list.map((entry) => {
       const { space } = entry;
+      // A worktree nobody is in: a click starts working there.
+      if (!space) return h_flex().id(`project-tree-${entry.folder}`).h(28).flex_none().pl(30).pr(10).gap(8).rounded(7).items_center()
+        .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(`Start a session in ${tilde(entry.folder)}`)
+        .on_click(() => open(entry.folder, null, this.argv))
+        .on_mouse_down("right", (e, cx) => { stop(e, cx); this.openMenu(project, entry); })
+        .child(div().flex_1().min_w(0).truncate().child(entry.name));
       return h_flex().id(`project-space-${space.id}`).h(28).flex_none().pl(30).pr(10).gap(8).rounded(7).items_center()
         .text_color(space.active ? t.foreground : t.muted).when(space.active, (el) => el.bg(t.selected))
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tilde(entry.folder))
@@ -299,9 +327,10 @@ export default class Projects extends View {
     this.hidden = (function find(n) { return !n ? null : n.id === BLOCK ? n : (n.children ?? []).map(find).find(Boolean) ?? null; })(layout())?.hidden === true;
     if (root !== this.root && !checking()) this.scan(cx);
     const all = panes();
-    const groups = this.projects.map((project) => ({ project, list: spacesOf(project, this.wt, all) }));
+    const groups = this.projects.map((project) => ({ project, list: checkoutsOf(project, this.wt, all) }));
     if (!checking()) this.track(groups, cx);
-    const active = groups.filter((g) => g.list.length), rest = groups.filter((g) => !g.list.length);
+    const working = (g) => g.list.some((entry) => entry.space);
+    const active = groups.filter(working), rest = groups.filter((g) => !working(g));
     const button = (id, name, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6)
       .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
       .accessibility_label(label).tooltip(label).on_mouse_down("left", stop).on_click(action).child(icon(name));
