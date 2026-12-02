@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull } from "../defaults/mods/review/shape.js";
+import { mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
 
 const node = (over: Record<string, unknown> = {}) => ({
   number: 7, title: "Fix it", url: "https://github.com/Acme/app/pull/7", isDraft: false, updatedAt: "2026-12-01T10:00:00Z",
@@ -58,4 +58,21 @@ test("one match is the pull, several wait for a pick, and a pick must still matc
   expect(pickPull([a, b], null)).toEqual({ pull: null, pending: [a, b] });
   expect(pickPull([a, b], pullKey(b))).toEqual({ pull: b, pending: [] });
   expect(pickPull([a], "acme/app#99")).toEqual({ pull: a, pending: [] });
+});
+
+test("tokens are kept per owner, the older single token standing for the rest", () => {
+  expect(ownersOf({ upstream: "acme/app", origin: "gabi/app", mirror: "acme/other" })).toEqual(["gabi", "acme"]);
+  expect(ownersOf(undefined)).toEqual([]);
+  expect(tokensOf('{"Acme":" a ","*":"b","bad":3}', "old")).toEqual({ acme: "a", "*": "b" });
+  expect(tokensOf(null, "old")).toEqual({ "*": "old" });
+  expect(tokensOf("not json", "")).toEqual({});
+});
+
+test("several tokens' lists merge with each pull once", () => {
+  const a = shapeLists({ viewer: { login: "gabi" }, mine: { nodes: [node()] } });
+  const b = shapeLists({ viewer: { login: "gabi" }, mine: { nodes: [node(), node({ number: 9, updatedAt: "2026-12-02T10:00:00Z" })] }, requested: { nodes: [node({ number: 3, author: { login: "ana" } })] } });
+  const all = mergeLists([a, b]);
+  expect(all.login).toBe("gabi");
+  expect(all.mine.map((p) => p.number)).toEqual([9, 7]);
+  expect(all.reviewing.map((p) => p.number)).toEqual([3]);
 });

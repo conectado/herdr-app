@@ -77,3 +77,37 @@ export function pickPull(matches, choice) {
   if (picked || matches.length === 1) return { pull: picked || matches[0], pending: [] };
   return { pull: null, pending: matches };
 }
+
+// The GitHub owners of a checkout's remotes, `origin`'s first: whose token reads it.
+export function ownersOf(remotes) {
+  const names = Object.keys(remotes ?? {}).sort((a, b) => Number(b === "origin") - Number(a === "origin"));
+  return [...new Set(names.map((name) => remotes[name].split("/")[0]))];
+}
+
+// The saved tokens, { [owner, lower case, or "*" for the rest]: token }, from
+// the tokens file's text and the older one-token file's first line.
+export function tokensOf(text, single) {
+  let saved = null;
+  try { saved = JSON.parse(text || "{}"); } catch {}
+  const out = {};
+  for (const [owner, token] of Object.entries(saved && typeof saved === "object" ? saved : {})) {
+    if (typeof token === "string" && token.trim()) out[owner.toLowerCase()] = token.trim();
+  }
+  if (single && !out["*"]) out["*"] = single;
+  return out;
+}
+
+// Several tokens' lists as one, each pull once.
+export function mergeLists(all) {
+  const seen = new Set(), out = { login: all.find((l) => l.login)?.login ?? null, mine: [], reviewing: [] };
+  const newest = (a, b) => String(b.updated).localeCompare(String(a.updated));
+  for (const part of ["mine", "reviewing"]) {
+    for (const pr of all.flatMap((l) => l[part])) {
+      if (seen.has(pullKey(pr))) continue;
+      seen.add(pullKey(pr));
+      out[part].push(pr);
+    }
+    out[part].sort(newest);
+  }
+  return out;
+}

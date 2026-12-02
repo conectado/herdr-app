@@ -2,11 +2,13 @@
 //
 // Props: { view: "pulls" } lists the person's open pull requests (theirs, and
 // the ones they review) and says which one each open space is on.
+// { token: { owners, space } } is the dialog that takes a token: for one of
+// those owners (the shown space's, first by default) or for the rest.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, exec, home, appHome, theme, run, props, shared, setShared, window, checking } from "herdr";
-import { lists, TOKEN_FILE } from "./github.js";
-import { pickPull, pullKey, pullsFor, remotesOf } from "./shape.js";
+import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import { spaces, panes, exec, theme, run, props, shared, setShared, window, checking, openOverlay, closeOverlay } from "herdr";
+import { lists, saveToken } from "./github.js";
+import { ownersOf, pickPull, pullKey, pullsFor, remotesOf } from "./shape.js";
 
 // Which pull each open space is on, for every mod: { [space id]: { key, repo, number, role, ci, unresolved, pending } }.
 const SPACES = "review.spaces";
@@ -14,9 +16,10 @@ const SPACES = "review.spaces";
 const CHOICE = "review.choice";
 // A pull to go to, for the projects mod, which knows the checkouts: { repo, number, head, at }.
 const OPEN = "projects.pull.open";
+// A token was saved in the dialog, for the list to ask again: { at }.
+const TOKEN = "review.token";
 
 const icon = (name, size = 14) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
-const tilde = (path) => (path === home() || path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s, all) {
@@ -32,8 +35,21 @@ async function checkout(folder) {
 
 export default class Review extends View {
   init(_props, cx) {
+    this.handle = cx.focus_handle();
+    const dialog = props()?.token;
+    if (dialog) {
+      this.owner = dialog.owners[0] ?? "*";
+      this.input = InputState.new({ value: "", placeholder: "github_pat_…" });
+      this.input.set_masked(true);
+      this.input.on("change", (_e, cx) => { this.problem = ""; cx.notify(); });
+      this.input.on("submit", (_e, cx) => this.save(cx));
+      this.input.focus();
+      cx.timer.after(100, () => this.input.focus());
+      return;
+    }
     this.pulls = { mine: [], reviewing: [] };
     this.checkouts = new Map();
+    this.saved = shared(TOKEN)?.at;
     if (checking()) return;
     this.refresh(cx);
     // Reviews and checks move on their own; only while someone can see the list.
@@ -42,10 +58,11 @@ export default class Review extends View {
     });
   }
 
-  refresh(cx) {
+  // `rendering`: asked from render, which already shows what this sets.
+  refresh(cx, rendering = false) {
     if (this.loading) return;
     this.loading = true;
-    cx.notify();
+    if (!rendering) cx.notify();
     cx.spawn(async (cx) => {
       try {
         this.pulls = await lists();
@@ -93,16 +110,74 @@ export default class Review extends View {
     else setShared(OPEN, { repo: pull.repo, number: pull.number, head: pull.head, at: Date.now() });
   }
 
+  // The dialog that takes a token, offered for the shown space's owners first.
+  addToken(cx) {
+    cx.spawn(async () => {
+      const space = spaces().find((s) => s.active && !s.machine), folder = space && place(space, panes());
+      let at = null;
+      try { at = folder ? await checkout(folder) : null; } catch {}
+      openOverlay({ mod: "review", kind: "dialog", width: 480, height: 400, props: { token: { owners: ownersOf(at?.remotes), space: space?.name ?? null } } });
+    });
+  }
+
+  // The dialog's Save. The list is another copy of this mod: it hears through TOKEN.
+  save(cx) {
+    const token = this.input.value().trim();
+    if (!token) { this.problem = "Paste the token first."; cx.notify(); return; }
+    if (this.busy) return;
+    this.busy = true;
+    cx.spawn(async (cx) => {
+      try {
+        await saveToken(this.owner, token);
+        setShared(TOKEN, { at: Date.now() });
+        closeOverlay(props().overlay);
+      } catch (e) {
+        this.problem = `Couldn't save it: ${e?.message ?? e}`;
+        this.busy = false;
+        cx.notify();
+      }
+    });
+  }
+
+  dialog() {
+    const t = theme(), { owners, space } = props()?.token, overlay = props().overlay;
+    const step = (text) => div().text_size(11.5).text_color(t.dim).child(text);
+    const button = (id, text, primary, action) => h_flex().id(id).h(32).px(14).items_center().rounded(8)
+      .border_1().border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
+      .text_color(primary ? t.solid_foreground : t.foreground).text_size(12.5).font_medium().cursor_pointer()
+      .hover((s) => s.opacity(0.88)).on_click(action).child(text);
+    const choice = (owner, text) => h_flex().id(`token-for-${owner}`).h(28).px(8).gap(8).items_center().rounded(7).cursor_pointer()
+      .text_size(12.5).text_color(this.owner === owner ? t.foreground : t.muted).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { this.owner = owner; cx.notify(); })
+      .child(div().size(8).rounded(4).flex_none().border_1().border_color(this.owner === owner ? t.accent : t.dim).when(this.owner === owner, (el) => el.bg(t.accent)))
+      .child(div().flex_1().min_w(0).truncate().child(text));
+    return v_flex().id("review-token").track_focus(this.handle)
+      .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(overlay); cx.stop_propagation(); } })
+      .size_full().p(18).gap(8).bg(t.popover).text_color(t.foreground)
+      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child("GitHub token"))
+        .child(div().text_size(11).text_color(t.dim).child("Esc")))
+      .child(step("Herdr reads pull requests with a token of yours. Make it read-only: GitHub › Settings › Developer settings › Fine-grained tokens › Generate new token."))
+      .child(step("Resource owner: who owns the repositories (a token reads one owner). Permissions, all Read-only: Pull requests, Contents, Checks, Commit statuses, Actions, Metadata."))
+      .child(Input.new(this.input).h(36).flex_none().px(10).rounded(9).border_1().border_color(t.accent).bg(t.background).text_size(12.8).text_color(t.foreground))
+      .child(div().pt(4).text_size(11.5).text_color(t.dim).child(owners.length ? `Use it for${space ? ` (${space} is on ${owners.join(", ")})` : ""}:` : "Use it for:"))
+      .child(v_flex().id("token-owners").flex_1().min_h(0).overflow_y_scrollbar()
+        .children(owners.map((owner) => choice(owner, `${owner}'s repositories`)))
+        .child(choice("*", owners.length ? "Everything else" : "All repositories")))
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.blocked).child(this.problem || ""))
+        .child(button("token-cancel", "Cancel", false, () => closeOverlay(overlay)))
+        .child(button("token-save", this.busy ? "Saving…" : "Save", true, (_e, cx) => this.save(cx))));
+  }
+
   setup(t) {
     const step = (text) => div().text_size(12).text_color(t.muted).child(text);
     // Anything but the token (no network, GitHub down) is only said.
     if (!this.error.setup) return div().px(12).py(6).text_size(12).text_color(t.blocked).child(this.error.message);
-    return v_flex().id("pulls-setup").flex_1().min_h(0).px(12).py(6).gap(7).overflow_y_scrollbar()
+    return v_flex().id("pulls-setup").flex_1().min_h(0).px(12).py(6).gap(8).overflow_y_scrollbar()
       .child(div().text_size(12).text_color(this.error.message !== "No token yet." ? t.blocked : t.muted).child(this.error.message))
-      .child(step("Herdr reads pull requests with a token of yours. Make it read-only:"))
-      .child(step("1. GitHub › Settings › Developer settings › Fine-grained tokens › Generate new token."))
-      .child(step("2. Repository access: the repositories you work on. Permissions, all Read-only: Pull requests, Contents, Checks, Commit statuses, Actions, Metadata."))
-      .child(step(`3. Save the token as the only line of ${tilde(appHome())}/${TOKEN_FILE}, then ask again.`));
+      .child(step("Herdr reads pull requests with a read-only GitHub token of yours."))
+      .child(h_flex().id("pulls-add-token").h(30).flex_none().px(12).justify_center().items_center().rounded(8).bg(t.solid).text_color(t.solid_foreground)
+        .text_size(12.5).font_medium().cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.addToken(cx)).child("Add token"));
   }
 
   row(pull, t) {
@@ -125,17 +200,22 @@ export default class Review extends View {
   }
 
   render(cx) {
-    const t = theme();
+    if (props()?.token) return this.dialog();
+    const t = theme(), saved = shared(TOKEN);
+    if (!checking() && saved?.at && saved.at !== this.saved) { this.saved = saved.at; this.refresh(cx, true); }
     if (!checking() && !this.loading && !this.error) this.match(cx);
     const section = (text) => div().flex_none().px(10).pt(10).pb(4).text_size(11).text_color(t.dim).child(text);
     const none = (text) => div().flex_none().px(10).py(4).text_size(12).text_color(t.dim).child(text);
     const head = h_flex().h(36).flex_none().pl(14).pr(8).items_center()
       .child(div().flex_1().text_size(12.5).font_medium().text_color(t.foreground).child("Pull requests"))
+      .child(div().id("pulls-token").size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.muted)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Add a GitHub token").on_click((_e, cx) => this.addToken(cx)).child(icon("plus", 13)))
       .child(div().id("pulls-refresh").size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Ask GitHub again").on_click((_e, cx) => this.refresh(cx))
         .child(this.loading ? svg("mods/workspace-chrome/spinner.svg").size(13).spin(900) : icon("clock", 13)));
     const body = this.error ? this.setup(t)
       : v_flex().id("pulls-list").flex_1().min_h(0).px(6).pb(6).gap(1).overflow_y_scrollbar()
+        .children((this.pulls.problems ?? []).map((text) => div().flex_none().px(10).pt(6).text_size(11.5).text_color(t.blocked).child(text)))
         .child(section("Mine")).children(this.pulls.mine.map((p) => this.row(p, t)))
         .when(!this.pulls.mine.length, (el) => el.child(none(this.loading ? "Asking GitHub…" : "No open pull requests of yours.")))
         .child(section("Reviewing")).children(this.pulls.reviewing.map((p) => this.row(p, t)))

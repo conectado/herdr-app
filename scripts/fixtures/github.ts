@@ -2,8 +2,9 @@
 //
 //   bun scripts/fixtures/github.ts [port]      (default 8791)
 //
-// Point the mod at it with a second line in the sandbox home's github-token:
-//   printf 'test-token\nhttp://127.0.0.1:8791\n' > "$HERDR_APP_HOME/github-token"
+// Point the mod at it with a second line in the sandbox home's github-token
+// (the first empty), then add `test-token` in the list's Add token dialog:
+//   printf '\nhttp://127.0.0.1:8791\n' > "$HERDR_APP_HOME/github-token"
 //
 // The person is `gabi`. Pulls: acme/alpha #7 (theirs: failing checks, two
 // unresolved threads, head `fix-it`), #8 (theirs, same head: a checkout on
