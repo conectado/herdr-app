@@ -1,0 +1,79 @@
+// What GitHub's answers become, and which pull request a checkout is on.
+// Nothing here talks to the app or the network, so tests load it directly.
+
+// A GitHub remote's "owner/name", lower case, or null for another host.
+// git@github.com:o/r.git, ssh://git@github.com/o/r, https://github.com/o/r.git
+export function repoOf(url) {
+  const m = /github\.com[:/]+([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec((url ?? "").trim());
+  return m ? `${m[1]}/${m[2]}`.toLowerCase() : null;
+}
+
+// `git remote -v` as { name: "owner/name" }, GitHub remotes only.
+export function remotesOf(text) {
+  const out = {};
+  for (const line of (text ?? "").split("\n")) {
+    const [name, url] = line.trim().split(/\s+/);
+    const repo = repoOf(url);
+    if (name && repo) out[name] = repo;
+  }
+  return out;
+}
+
+// The worst of a commit's checks, in one word, or null without any.
+const CI = { SUCCESS: "success", FAILURE: "failure", ERROR: "failure", PENDING: "pending", EXPECTED: "pending" };
+
+// One pull request of a search: what the lists and the matching need.
+export function shapePull(node, login) {
+  if (!node?.number) return null;
+  const threads = node.reviewThreads?.nodes ?? [];
+  const author = node.author?.login ?? null;
+  return {
+    repo: node.repository?.nameWithOwner ?? "",
+    number: node.number,
+    title: node.title ?? "",
+    url: node.url ?? "",
+    draft: Boolean(node.isDraft),
+    updated: node.updatedAt ?? null,
+    decision: node.reviewDecision ?? null,
+    head: node.headRefName ?? "",
+    base: node.baseRefName ?? "",
+    headRepo: node.headRepository?.nameWithOwner ?? null,
+    author,
+    role: author && login && author.toLowerCase() === login.toLowerCase() ? "author" : "reviewer",
+    ci: CI[node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state] ?? null,
+    unresolved: threads.filter((t) => t && !t.isResolved).length,
+  };
+}
+
+export const pullKey = (pr) => `${pr.repo.toLowerCase()}#${pr.number}`;
+
+// The searches' pulls, each once: mine first, then the ones to review, newest first in each.
+export function shapeLists(data) {
+  const login = data?.viewer?.login ?? null, seen = new Set(), pulls = [];
+  for (const list of [data?.mine, data?.requested, data?.reviewed]) {
+    for (const node of list?.nodes ?? []) {
+      const pr = shapePull(node, login);
+      if (!pr || seen.has(pullKey(pr))) continue;
+      seen.add(pullKey(pr));
+      pulls.push(pr);
+    }
+  }
+  const newest = (a, b) => String(b.updated).localeCompare(String(a.updated));
+  return { login, mine: pulls.filter((p) => p.role === "author").sort(newest), reviewing: pulls.filter((p) => p.role === "reviewer").sort(newest) };
+}
+
+// The open pulls a checkout is on: its branch is their head, in one of its
+// remotes' repos (the pull's own, or the fork it comes from).
+export function pullsFor(checkout, pulls) {
+  const repos = new Set(Object.values(checkout?.remotes ?? {}));
+  if (!checkout?.branch || !repos.size) return [];
+  return pulls.filter((p) => p.head === checkout.branch && (repos.has(p.repo.toLowerCase()) || (p.headRepo && repos.has(p.headRepo.toLowerCase()))));
+}
+
+// The one pull a checkout shows: the person's pick when it still matches, the
+// only match, else none (several, unpicked: `pending` lists them).
+export function pickPull(matches, choice) {
+  const picked = choice && matches.find((p) => pullKey(p) === choice);
+  if (picked || matches.length === 1) return { pull: picked || matches[0], pending: [] };
+  return { pull: null, pending: matches };
+}

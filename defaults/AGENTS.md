@@ -85,6 +85,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 | `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
 | `AGENTS.local.md` | the person's notes on their setup, for agents | never written by Herdr |
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
+| `github-token` | the person's read-only GitHub token, for the pull request lists | read when GitHub is asked; never written by Herdr |
 | `icons/` | the shipped program icons | written by Herdr (put your own elsewhere) |
 | `frame/` | the app's own screens (welcome, ...) | rewritten by Herdr on every start: don't edit, it won't stick |
 | `view.json` | this screen's selected space/tab/pane, zoom, settled tabs, recent spaces and seen attention | written by Herdr |
@@ -233,6 +234,23 @@ run in that space's folder, so a session of another repository is refused
 with a toast.
 `programs.json`'s `claude.run` changes
 how Claude Code starts. Personal layouts can use the `projects` mod as a block.
+
+Under the projects, the same column lists pull requests (the `review` mod,
+`{ "view": "pulls" }`): the person's open ones under Mine and the ones they
+review under Reviewing, each with a dot for its checks (green, red, yellow
+while running), its repo and number, and how many review threads are
+unresolved. Herdr asks GitHub itself, with a token the person makes
+read-only and saves as the first line of `github-token` in this folder;
+without one the list shows how. Agents get no token from Herdr. It asks
+again every five minutes and with the button beside the heading. A space is
+on a pull request when its checkout's branch is the pull's head in one of
+its GitHub remotes; its row in the projects list then shows `#N`, red when
+checks fail (`2 PRs` when several match: the review mod keeps the person's
+pick in shared `"review.choice"`, and what each space is on in
+`"review.spaces"`). Clicking a pull goes to its space, or finds its
+branch's checkout among the projects by their remotes and opens a space
+there, or makes a worktree for it under `<worktrees.directory>` (the
+branch fetched from the pull, so a fork's works) and opens that.
 
 A new tab running Claude Code gets a console: a shell in a narrow pane to
 its right (about a third of the tab, at least 320 px), named Console, with

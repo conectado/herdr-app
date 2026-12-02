@@ -296,16 +296,46 @@
     },
     {
       "id": "projects",
-      "type": "block",
+      "type": "column",
       "hidden": true,
       "size": {
         "px": 240
       },
       "min": 160,
       "max": 480,
-      "content": {
-        "mod": "projects"
-      }
+      "divider": {
+        "width": 1,
+        "color": "border",
+        "hover": "accent",
+        "active": "accent"
+      },
+      "children": [
+        {
+          "id": "projects-list",
+          "type": "block",
+          "size": {
+            "weight": 3
+          },
+          "min": 120,
+          "content": {
+            "mod": "projects"
+          }
+        },
+        {
+          "id": "projects-pulls",
+          "type": "block",
+          "size": {
+            "weight": 2
+          },
+          "min": 90,
+          "content": {
+            "mod": "review",
+            "props": {
+              "view": "pulls"
+            }
+          }
+        }
+      ]
     },
     {
       "id": "work",

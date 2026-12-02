@@ -13,6 +13,11 @@ import { spaces, panes, terminals, machines, exec, hc, home, appHome, readTextFi
 const ROOT = "projects.root";
 // A cloud session picked in its menu, for the panel to add: { title, at }.
 const ADD = "projects.cloud.add";
+// A pull request to go to, from the review mod: { repo, number, head, at }.
+const PULL = "projects.pull.open";
+// The review mod's: the pull a folder is on, and the pull each open space is on.
+const CHOICE = "review.choice", PULLS = "review.spaces";
+const repoOf = (url) => { const m = /github\.com[:/]+([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(url ?? ""); return m ? `${m[1]}/${m[2]}`.toLowerCase() : null; };
 const BLOCK = "projects";
 // Folders right under the root: "g" a repo, "d" a plain folder, each "s" after
 // it a repo inside that folder (a project of several repos). After a repo, a
@@ -236,6 +241,7 @@ export default class Projects extends View {
     this.tracked = new Map();
     this.cloud = { rows: [] };
     this.added = shared(ADD)?.at; // one picked before this start is not picked again
+    this.pulled = shared(PULL)?.at;
     if (checking()) return;
     this.scan(cx);
     // New checkouts show up without asking; only while someone can see them.
@@ -533,6 +539,51 @@ export default class Projects extends View {
           .child(icon(it.icon).text_color(t.muted)).child(div().flex_1().child(it.label)))));
   }
 
+  // A pull request picked in the review mod's list: its branch's checkout,
+  // found among the projects' repos by their remotes, or made as a worktree
+  // (the branch fetched from the pull itself, so a fork's works too).
+  openPull(want, cx) {
+    if (this.opening) return;
+    this.opening = true;
+    cx.spawn(async (cx) => {
+      try {
+        const repo = want.repo.toLowerCase();
+        let found = null;
+        for (const project of this.projects) {
+          for (const name of project.repos) {
+            const main = name ? `${project.path}/${name}` : project.path;
+            const r = await exec("git", ["remote", "-v"], { cwd: main });
+            const remote = r.code === 0 && r.stdout.split("\n").map((line) => line.trim().split(/\s+/)).find(([, url]) => repoOf(url) === repo)?.[0];
+            if (remote) { found = { project, name, main, remote }; break; }
+          }
+          if (found) break;
+        }
+        if (!found) throw new Error(`No project in ${tilde(this.root ?? "")} has ${want.repo} as a remote.`);
+        const list = await exec("git", ["worktree", "list", "--porcelain"], { cwd: found.main });
+        let folder = list.stdout.split(/\n\n+/).map((block) => block.split("\n")).find((lines) => lines.includes(`branch refs/heads/${want.head}`))?.[0]?.slice(9);
+        if (!folder) {
+          if (!(await git(found.main, ["show-ref", "--verify", "--quiet", `refs/heads/${want.head}`])).ok) {
+            const fetched = await git(found.main, ["fetch", found.remote, `pull/${want.number}/head:${want.head}`]);
+            if (!fetched.ok) throw new Error(fetched.err || "git fetch failed.");
+          }
+          const base = `${await worktreeRoot()}/${found.project.name}/${slug(want.head)}`;
+          folder = found.name ? `${base}/${found.name}` : base;
+          const added = await git(found.main, ["worktree", "add", folder, want.head]);
+          if (!added.ok) throw new Error(added.err || "git worktree add failed.");
+          notify({ title: `Made a worktree for #${want.number}`, body: tilde(folder) });
+        }
+        setShared(CHOICE, { ...(shared(CHOICE) ?? {}), [folder]: `${repo}#${want.number}` });
+        const all = panes(), space = spaces().find((s) => !s.machine && place(s, all) === folder);
+        if (space) run("space.select", { id: space.id });
+        else this.start(folder, cx);
+        this.scan(cx);
+      } catch (e) {
+        notify({ title: `Couldn't open #${want.number}`, body: String(e?.message ?? e), level: "warning" });
+      }
+      this.opening = false;
+    });
+  }
+
   cloudMenu(row) {
     openOverlay({ mod: "projects", kind: "popup", width: 230, props: { menu: { cloud: { title: row.title } } } });
   }
@@ -544,7 +595,7 @@ export default class Projects extends View {
 
   // A project with its spaces and its worktrees under it.
   rows(project, list, t) {
-    const all = panes(), titles = this.titles ?? new Map();
+    const all = panes(), titles = this.titles ?? new Map(), pulls = shared(PULLS) ?? {};
     // A name, then what its session is about, dimmer and first to give way.
     const named = (name, title, strong = false) => [
       div().flex_shrink_0().max_w(170).truncate().when(strong, (el) => el.font_medium()).child(name),
@@ -578,6 +629,9 @@ export default class Projects extends View {
         .on_click(() => run("space.select", { id: space.id }))
         .on_mouse_down("right", (e, cx) => { stop(e, cx); this.openMenu(project, entry); })
         .children(named(entry.name ?? space.branch ?? "main checkout", liveTitle(space, all) || titles.get(entry.folder)))
+        // The pull request this checkout is on, as the review mod found it: red when its checks fail.
+        .when(Boolean(pulls[space.id]), (el) => el.child(div().flex_none().text_size(11).text_color(pulls[space.id].ci === "failure" ? t.ansi1 : t.dim)
+          .child(pulls[space.id].key ? `#${pulls[space.id].number}` : `${pulls[space.id].pending} PRs`)))
         .when(Boolean(space.status), (el) => el.child(div().size(6).rounded(3).flex_none().bg(t[space.status] ?? t.idle)));
     })];
   }
@@ -596,7 +650,8 @@ export default class Projects extends View {
     // Cloud sessions are asked for when the column is first seen, then every ten minutes while it shows.
     const cloud = this.cloud;
     if (!checking() && root && !this.hidden && (cloud.at === undefined || window()?.active !== false) && Date.now() - (cloud.at ?? 0) > 600000) { cloud.at = Date.now(); this.refreshCloud(cx); }
-    const wanted = shared(ADD);
+    const wanted = shared(ADD), pull = shared(PULL);
+    if (!checking() && pull?.at && pull.at !== this.pulled) { this.pulled = pull.at; this.openPull(pull, cx); }
     if (!checking() && wanted?.at && wanted.at !== this.added) { this.added = wanted.at; this.addCloud(wanted.title, cx); }
     const working = (g) => g.list.some((entry) => entry.space);
     const active = groups.filter(working), rest = groups.filter((g) => !working(g));
@@ -626,7 +681,7 @@ export default class Projects extends View {
           .child(div().id("projects-cloud-refresh").size(20).flex_none().flex().items_center().justify_center().rounded(5).text_color(t.dim)
             .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Ask Claude Code again").on_click((_e, cx) => this.refreshCloud(cx))
             .child(cloud.loading ? svg("mods/workspace-chrome/spinner.svg").size(12).spin(900) : icon("clock", 12))))
-        .when(cloud.state === "trust", (el) => el.child(h_flex().id("projects-cloud-trust").flex_none().mx(4).px(6).py(5).rounded(7).text_size(12).text_color(t.muted)
+        .when(cloud.state === "trust", (el) => el.child(div().id("projects-cloud-trust").flex_none().mx(4).px(6).py(5).rounded(7).text_size(12).text_color(t.muted)
           .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => open(root, null, this.argv))
           .child(`Claude Code asks to trust ${tilde(root)} first. Click to open it there, accept, then ask again.`)))
         .when(cloud.state === "failed", (el) => el.child(div().flex_none().px(10).py(4).text_size(12).text_color(t.dim).child(cloud.message)))
