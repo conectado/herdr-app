@@ -103,8 +103,10 @@ const SESSIONS = 'cd "$1" 2>/dev/null || exit 0; ls -t -- *.jsonl 2>/dev/null | 
   + 'title() { grep -o "\\"$1\\":\\"[^\\"\\\\]*\\(\\\\.[^\\"\\\\]*\\)*\\"" "$f" | tail -1 | cut -d: -f2-; }; '
   + 't=$(title customTitle); [ -n "$t" ] || t=$(title aiTitle); printf "%s\\t%s\\t%s\\n" "${f%.jsonl}" "$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")" "$t"; done';
 
+const sessionsDir = (folder) => `${home()}/.claude/projects/${folder.replace(/[^A-Za-z0-9]/g, "-")}`;
+
 async function sessionsIn(folder) {
-  const r = await exec("sh", ["-c", SESSIONS, "sessions", `${home()}/.claude/projects/${folder.replace(/[^A-Za-z0-9]/g, "-")}`]);
+  const r = await exec("sh", ["-c", SESSIONS, "sessions", sessionsDir(folder)]);
   if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot read the sessions.");
   return r.stdout.split("\n").filter(Boolean).map((line) => {
     const [id, at, ...rest] = line.split("\t");
@@ -208,6 +210,15 @@ export default class Projects extends View {
       this.projects = projects;
       this.error = error;
       cx.notify();
+    });
+  }
+
+  // A click picks up where the folder left off: its last session, or a first one.
+  start(folder, cx) {
+    cx.spawn(async () => {
+      let resume = false;
+      try { resume = (await exec("sh", ["-c", 'ls "$1"/*.jsonl >/dev/null 2>&1', "sessions", sessionsDir(folder)])).code === 0; } catch {}
+      open(folder, null, resume ? [...this.argv, "--continue"] : this.argv);
     });
   }
 
@@ -439,9 +450,9 @@ export default class Projects extends View {
     const status = ["blocked", "done", "working", "idle"].find((s) => live.some((entry) => entry.space.status === s));
     const head = h_flex().id(`project-${project.path}`).h(30).flex_none().pl(10).pr(6).gap(8).rounded(7).items_center()
       .text_color(live.length ? t.foreground : t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .tooltip(own ? tilde(project.path) : `Start a session in ${tilde(project.path)}`)
+      .tooltip(own ? tilde(project.path) : `Resume the last session in ${tilde(project.path)}`)
       // Its own checkout: go there, or start working there.
-      .on_click(() => (own ? run("space.select", { id: own.space.id }) : open(project.path, null, this.argv)))
+      .on_click((_e, cx) => (own ? run("space.select", { id: own.space.id }) : this.start(project.path, cx)))
       .on_mouse_down("right", (e, cx) => { stop(e, cx); this.openMenu(project, own); })
       .child(icon(project.repos.length ? "git-branch" : "folder").text_color(t.dim))
       .child(div().flex_1().min_w(0).truncate().when(live.length > 0, (el) => el.font_medium()).child(project.name))
@@ -453,8 +464,8 @@ export default class Projects extends View {
       const { space } = entry;
       // A worktree nobody is in: a click starts working there.
       if (!space) return h_flex().id(`project-tree-${entry.folder}`).h(28).flex_none().pl(30).pr(10).gap(8).rounded(7).items_center()
-        .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(`Start a session in ${tilde(entry.folder)}`)
-        .on_click(() => open(entry.folder, null, this.argv))
+        .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(`Resume the last session in ${tilde(entry.folder)}`)
+        .on_click((_e, cx) => this.start(entry.folder, cx))
         .on_mouse_down("right", (e, cx) => { stop(e, cx); this.openMenu(project, entry); })
         .child(div().flex_1().min_w(0).truncate().child(entry.name));
       return h_flex().id(`project-space-${space.id}`).h(28).flex_none().pl(30).pr(10).gap(8).rounded(7).items_center()

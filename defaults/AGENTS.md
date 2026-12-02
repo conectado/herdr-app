@@ -198,10 +198,13 @@ The Projects button in the tab bar (or Toggle projects in the palette,
 folders under one root folder, chosen there once and kept in shared
 `"projects.root"`. A plain folder holding repos is one project of several
 repos. A repo's worktrees, wherever they sit, are listed under its project
-rather than as projects of their own: click one nobody is in to start
-Claude Code there. Projects with open spaces come first, under Working on, each with
+rather than as projects of their own: click one nobody is in to open a
+space there. Projects with open spaces come first, under Working on, each with
 its spaces beneath it: click one to go there. Clicking a project goes to
-the space in its own checkout, or starts Claude Code in a new space there.
+the space in its own checkout, or opens a new space there. A space opened
+by a click resumes the folder's last Claude Code session
+(`claude --continue`), or starts a first one when it has none; New session
+in the right-click menu always starts a fresh one.
 Every further space of a project is a git worktree: the + on its row (New
 space in its menu) asks for a branch, adds a worktree of each of its repos
 at `<worktrees.directory>/<project>/<branch>` (one folder per repo inside
