@@ -213,7 +213,12 @@ shown once since the app started. Right-click a project or space for New
 session, Resume last session (`claude --continue`), Sessions, Open terminal
 and Close; sessions open as tabs in that space. Sessions lists that
 folder's Claude Code sessions (read from `~/.claude/projects`), newest
-first by title: picking one resumes it (`claude --resume <id>`). `programs.json`'s `claude.run` changes
+first by title: picking one resumes it (`claude --resume <id>`). Above them
+it lists the repo's cloud sessions: Claude Code has no command for that, so
+its own picker (`claude --teleport`) runs in a terminal nobody sees and its
+rows are read off the screen. Picking one presses the same keys there, and
+that terminal becomes a tab of the space; closing the dialog ends it.
+`programs.json`'s `claude.run` changes
 how Claude Code starts. Personal layouts can use the `projects` mod as a block.
 
 Under Settings > Look, Pane gaps sets the space between split panes
