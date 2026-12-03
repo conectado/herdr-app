@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
+import { stageOf, commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
 
 const node = (over: Record<string, unknown> = {}) => ({
   number: 7, title: "Fix it", url: "https://github.com/Acme/app/pull/7", isDraft: false, updatedAt: "2026-12-01T10:00:00Z",
@@ -172,7 +172,8 @@ test("a review bot's comment reads as on GitHub, and its agent instructions go o
   const thread = { path: "a.rs", line: 3, outdated: false, hunk: "", comments: [{ author: "bot", body: "short", prompt: "short\n\n**Prompt to fix issue**\n\nVerify.", url: "https://github.com/a/b/pull/1#discussion_r9" }] };
   const sent = fixPrompt({ repo: "a/b", number: 1, title: "T", head: "h", base: "main" }, { thread });
   expect(sent).toContain("Verify.");
-  expect(commitsOf("abc1234\thttps://github.com/a/b/pull/1#discussion_r9 https://x/2\ndef5678\t\n0123abc\thttps://x/2\n")).toEqual({ "https://github.com/a/b/pull/1#discussion_r9": "abc1234", "https://x/2": "abc1234" });
+  expect(commitsOf("abc1234\t1700000100\thttps://github.com/a/b/pull/1#discussion_r9 https://x/2\ndef5678\t1700000050\t\n0123abc\t1700000000\thttps://x/2\n"))
+    .toEqual({ "https://github.com/a/b/pull/1#discussion_r9": { hash: "abc1234", at: 1700000100000 }, "https://x/2": { hash: "abc1234", at: 1700000100000 } });
 });
 
 test("threads are ordered by Claude's answer, and a commit names its thread", () => {
@@ -191,4 +192,21 @@ test("threads are ordered by Claude's answer, and a commit names its thread", ()
   expect(commitMessage("fix: the range\n\nReview-Thread: old\n", "https://x/1")).toBe("fix: the range\n\nReview-Thread: https://x/1");
   expect(commitMessage("  ", "https://x/1")).toBe("");
   expect(commitMessage("fix", null)).toBe("fix");
+});
+
+test("a thread is unresolved, being worked on, or fixed, and a reviewer's new word reopens it", () => {
+  const at = (iso: string) => Date.parse(iso);
+  const thread = (...comments: [string, string][]) => ({ comments: comments.map(([author, time]) => ({ author, at: time })) });
+  const asked = thread(["ana", "2026-12-01T10:00:00Z"]);
+  const commit = { hash: "abc", at: at("2026-12-01T12:00:00Z") };
+  expect(stageOf(asked, { login: "gabi" })).toEqual({ stage: "unresolved", commit: null, reopened: false });
+  expect(stageOf(asked, { login: "gabi", sent: { mode: "discuss", at: at("2026-12-01T11:00:00Z") } }).stage).toBe("working");
+  expect(stageOf(asked, { login: "gabi", commit, unpushed: ["abc"] })).toEqual({ stage: "working", commit, reopened: false });
+  expect(stageOf(asked, { login: "gabi", commit, unpushed: [] })).toEqual({ stage: "fixed", commit, reopened: false });
+  // My own reply after the fix changes nothing; the reviewer's sends it back, whatever was sent before.
+  expect(stageOf(thread(["ana", "2026-12-01T10:00:00Z"], ["Gabi", "2026-12-01T13:00:00Z"]), { login: "gabi", commit, unpushed: [] }).stage).toBe("fixed");
+  const again = thread(["ana", "2026-12-01T10:00:00Z"], ["ana", "2026-12-01T14:00:00Z"]);
+  expect(stageOf(again, { login: "gabi", commit, unpushed: [], sent: { mode: "fix", at: at("2026-12-01T11:00:00Z") } })).toEqual({ stage: "unresolved", commit: null, reopened: true });
+  expect(stageOf(again, { login: "gabi", commit, unpushed: [], sent: { mode: "discuss", at: at("2026-12-01T15:00:00Z") } }).stage).toBe("working");
+  expect(stageOf(again, { login: "gabi", commit: { hash: "def", at: at("2026-12-01T16:00:00Z") }, unpushed: [] }).stage).toBe("fixed");
 });

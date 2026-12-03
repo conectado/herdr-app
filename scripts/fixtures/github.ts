@@ -44,7 +44,8 @@ const reviewing = [
 ];
 
 // What a pull adds when asked for alone: its threads, reviews and (for #8 and #3) its checks.
-const comment = (login: string, body: string, diffHunk?: string) => ({ author: { login }, body, createdAt: "2026-12-01T10:00:00Z", url: "https://github.com/acme/alpha/pull/7#discussion_r1", diffHunk });
+let said = 0;
+const comment = (login: string, body: string, diffHunk?: string) => ({ author: { login }, body, createdAt: "2026-12-01T10:00:00Z", url: `https://github.com/acme/alpha/pull/7#discussion_r${++said}`, diffHunk });
 const details: Record<string, Record<string, unknown>> = {
   "acme/alpha#7": {
     body: "Fixes the off-by-one.", state: "OPEN", mergeable: "CONFLICTING",
@@ -83,6 +84,15 @@ Bun.serve({
     if (request.method === "POST" && url.pathname === "/graphql") {
       const { query, variables } = (await request.json()) as { query: string; variables?: { owner: string; name: string; number: number } };
       if (query.includes("search(")) return answer({ data: { viewer: { login: "gabi" }, mine: { nodes: mine }, requested: { nodes: reviewing }, reviewed: { nodes: [] } } });
+      // A reply is kept and shown on the next read, as GitHub would.
+      if (query.includes("addPullRequestReviewThreadReply")) {
+        const { thread, body } = variables as unknown as { thread: string; body: string };
+        const node = ((details["acme/alpha#7"].reviewThreads as any).nodes as any[]).find((t) => t.id === thread);
+        if (!node) return answer({ errors: [{ message: "Could not resolve to a node" }] });
+        node.comments.nodes.push({ author: { login: "gabi" }, body, createdAt: new Date().toISOString(), url: "https://github.com/acme/alpha/pull/7#discussion_r99" });
+        console.log(`reply on ${thread}: ${body}`);
+        return answer({ data: { addPullRequestReviewThreadReply: { comment: { url: "https://github.com/acme/alpha/pull/7#discussion_r99" } } } });
+      }
       if (query.includes("pullRequest(") && variables) {
         const key = `${variables.owner}/${variables.name}#${variables.number}`, found = [...mine, ...reviewing].find((p) => `${(p as any).repository.nameWithOwner}#${(p as any).number}` === key);
         return answer({ data: { viewer: { login: "gabi" }, repository: { pullRequest: found ? { ...found, ...details[key] } : null } } });

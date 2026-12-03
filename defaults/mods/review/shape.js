@@ -194,7 +194,7 @@ export function shapeDetail(node, login) {
   const reviews = (node.reviews?.nodes ?? []).filter((r) => r && (r.body?.trim() || ["APPROVED", "CHANGES_REQUESTED"].includes(r.state)))
     .map((r) => ({ author: r.author?.login ?? "ghost", state: r.state, body: cleanBody(r.body), at: r.submittedAt ?? null }))
     .sort((a, b) => String(b.at).localeCompare(String(a.at)));
-  return { ...pull, body: node.body ?? "", mergeable: node.mergeable ?? null, state: node.state ?? "OPEN", checks: [...checks.values()].sort(byState), threads, reviews };
+  return { ...pull, login: login ?? null, body: node.body ?? "", mergeable: node.mergeable ?? null, state: node.state ?? "OPEN", checks: [...checks.values()].sort(byState), threads, reviews };
 }
 
 // A comment's Markdown as it reads on GitHub, for a renderer that shows HTML
@@ -219,14 +219,31 @@ export function cleanBody(text, agent = false) {
 // thread's first comment's address.
 export const TRAILER = "Review-Thread";
 
-// `git log --format=%h%x09%(trailers:key=Review-Thread,valueonly,separator=%x20)` as { [thread address]: commit }, the newest commit of each.
+// `git log --format=%h%x09%at%x09%(trailers:key=Review-Thread,valueonly,separator=%x20)` as
+// { [thread address]: { hash, at } }, the newest commit of each; `at` is when it was written
+// (the author date, which a rebase keeps), in ms.
 export function commitsOf(log) {
   const out = {};
   for (const line of (log ?? "").split("\n")) {
-    const [hash, urls] = line.split("\t");
-    for (const url of (urls ?? "").split(/\s+/).filter(Boolean)) out[url] ??= hash;
+    const [hash, at, urls] = line.split("\t");
+    for (const url of (urls ?? "").split(/\s+/).filter(Boolean)) out[url] ??= { hash, at: Number(at) * 1000 };
   }
   return out;
+}
+
+// Where an unresolved thread stands for the person fixing it:
+//   "unresolved": nothing done since the last thing someone else said on it,
+//   "working": put before the session since then, or fixed in a commit not pushed yet,
+//   "fixed": a pushed commit names it and nobody has said anything since.
+// A reviewer's new comment after a fix sends it back to "unresolved" (`reopened`).
+// `sent`: { mode, at } when it was put before the session; `commit`: { hash, at } naming it;
+// `unpushed`: the checkout's commits no remote has.
+export function stageOf(thread, { sent, commit, unpushed, login }) {
+  const me = (login ?? "").toLowerCase();
+  const said = Math.max(0, ...thread.comments.filter((c) => c.author.toLowerCase() !== me).map((c) => Date.parse(c.at) || 0));
+  const fix = commit && commit.at >= said ? commit : null;
+  if (fix) return { stage: (unpushed ?? []).includes(fix.hash) ? "working" : "fixed", commit: fix, reopened: false };
+  return { stage: sent && sent.at >= said ? "working" : "unresolved", commit: null, reopened: Boolean(commit) };
 }
 
 // What goes to the checkout's agent about a review thread or a failing check.

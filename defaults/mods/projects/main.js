@@ -220,6 +220,26 @@ const ago = (s) => {
   return d < 3600 ? `${Math.max(1, Math.round(d / 60))}m` : d < 86400 ? `${Math.round(d / 3600)}h` : d < 86400 * 60 ? `${Math.round(d / 86400)}d` : `${Math.round(d / 86400 / 30)}mo`;
 };
 
+// The projects under a root: [{ name, path, repos, trees }]. `repos`: "" is the
+// project folder itself, else folders inside it; `trees`: its repos' worktrees.
+async function listProjects(root) {
+  const r = await exec("sh", ["-c", SCAN, "projects", root]);
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot list this folder");
+  let projects = [];
+  const fields = r.stdout.split("\0");
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const kind = fields[i], name = fields[i + 1];
+    if (kind === "s") projects.at(-1).repos.push(name);
+    else if (kind === "w") projects.at(-1).trees.push(name);
+    else projects.push({ name, path: `${root}/${name}`, repos: kind === "g" ? [""] : [], trees: [] });
+  }
+  // A worktree is part of its repo's project, wherever it sits.
+  const trees = new Set(projects.flatMap((p) => p.trees));
+  projects = projects.filter((p) => !(p.repos[0] === "" && trees.has(p.path)));
+  for (const p of projects) p.repos = p.repos.filter((repo) => !repo || !trees.has(`${p.path}/${repo}`));
+  return projects;
+}
+
 function create(project, argv) {
   openOverlay({ mod: "projects", kind: "dialog", width: 440, height: 230, props: { create: { project, argv } } });
 }
@@ -248,6 +268,25 @@ export default class Projects extends View {
       return;
     }
     if (p.create) {
+      // Opened for a folder (the Spaces sidebar): its project is looked up here.
+      if (!p.create.project && !checking()) {
+        this.finding = true;
+        cx.spawn(async (cx) => {
+          try {
+            const root = shared(ROOT), folder = p.create.folder;
+            if (typeof root !== "string" || !root) throw new Error("Choose the projects folder in the Projects column first.");
+            const [projects, wt, agents] = await Promise.all([listProjects(root), worktreeRoot(), knownAgents().catch(() => [])]);
+            this.project = projects.find((q) => inside(folder, q.path) || q.trees.some((tree) => inside(folder, tree)) || inside(folder, `${wt}/${q.name}`)) ?? null;
+            this.agent = agents.find((a) => a.key === "claude")?.run ?? ["claude"];
+            if (!this.project) this.error = `${tilde(folder)} is not in a project under ${tilde(root)}.`;
+            else if (!this.project.repos.length) this.error = `${this.project.name} has no git repository to make a worktree of.`;
+          } catch (e) {
+            this.error = String(e?.message ?? e);
+          }
+          this.finding = false;
+          cx.notify();
+        });
+      }
       this.text = "";
       this.input = InputState.new({ value: "", placeholder: "branch name" });
       this.input.on("change", (_e, cx) => { this.text = this.input.value(); this.error = ""; cx.notify(); });
@@ -285,20 +324,7 @@ export default class Projects extends View {
       let projects = [], error = null;
       try {
         this.wt = await worktreeRoot();
-        const r = await exec("sh", ["-c", SCAN, "projects", root]);
-        if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot list this folder");
-        const fields = r.stdout.split("\0");
-        for (let i = 0; i + 1 < fields.length; i += 2) {
-          const kind = fields[i], name = fields[i + 1];
-          // repos: "" is the project folder itself, else folders inside it.
-          if (kind === "s") projects.at(-1).repos.push(name);
-          else if (kind === "w") projects.at(-1).trees.push(name);
-          else projects.push({ name, path: `${root}/${name}`, repos: kind === "g" ? [""] : [], trees: [] });
-        }
-        // A worktree is part of its repo's project, wherever it sits.
-        const trees = new Set(projects.flatMap((p) => p.trees));
-        projects = projects.filter((p) => !(p.repos[0] === "" && trees.has(p.path)));
-        for (const p of projects) p.repos = p.repos.filter((repo) => !repo || !trees.has(`${p.path}/${repo}`));
+        projects = await listProjects(root);
       } catch (e) {
         error = String(e?.message ?? e);
       }
@@ -372,7 +398,8 @@ export default class Projects extends View {
 
   createSpace(cx) {
     if (this.busy) return;
-    const { project, argv } = props().create, branch = this.text.trim(), name = slug(branch);
+    const project = props().create.project ?? this.project, argv = props().create.argv ?? this.agent, branch = this.text.trim(), name = slug(branch);
+    if (!project?.repos.length) return;
     if (!name) { this.error = "Type a branch name."; return cx.notify(); }
     this.busy = true;
     this.error = "";
@@ -520,7 +547,7 @@ export default class Projects extends View {
   }
 
   dialog() {
-    const t = theme(), { project } = props().create, overlay = props().overlay;
+    const t = theme(), project = props().create.project ?? this.project ?? { name: "…", repos: [] }, overlay = props().overlay;
     const button = (id, text, primary, action) => h_flex().id(id).h(32).px(14).items_center().rounded(8)
       .border_1().border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
       .text_color(primary ? t.solid_foreground : t.foreground).text_size(12.5).font_medium().cursor_pointer()

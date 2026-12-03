@@ -172,3 +172,26 @@ export async function jobLog(repo, job) {
   if (!log.ok) throw new GitHubError(log.status === 410 ? "The job's log has expired." : `The job's log couldn't be read (${log.status}).`);
   return logExcerpt(await log.text());
 }
+
+// A reply on a review thread, as the person. The one thing here that writes to
+// GitHub: it needs a token with "Pull requests: Read and write", and a
+// read-only one is refused, which is said plainly.
+export async function reply(repo, thread, body) {
+  const to = await reader(repo);
+  const query = "mutation($thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { url } } }";
+  let response;
+  try {
+    response = await fetch(`${to.api}/graphql`, { method: "POST", headers: { Authorization: `Bearer ${to.token}`, "Content-Type": "application/json", "User-Agent": "herdr-app" }, body: JSON.stringify({ query, variables: { thread, body } }) });
+  } catch (e) {
+    throw new GitHubError(`GitHub can't be reached: ${e?.message ?? e}`);
+  }
+  let answer = null;
+  try { answer = await response.json(); } catch {}
+  const url = answer?.data?.addPullRequestReviewThreadReply?.comment?.url;
+  if (url) return url;
+  const why = answer?.errors?.[0]?.message ?? answer?.message ?? `GitHub answered ${response.status}.`;
+  if (response.status === 401 || response.status === 403 || /not accessible|permission|forbidden/i.test(why)) {
+    throw new GitHubError(`Your token for ${to.owner === "*" ? "this repository" : to.owner} is read-only. To reply from Herdr, give it "Pull requests: Read and write" on GitHub (or add a new token that has it).`, true);
+  }
+  throw new GitHubError(`GitHub: ${why}`);
+}

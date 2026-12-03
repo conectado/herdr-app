@@ -110,6 +110,7 @@ export class SidebarMenu {
 
   spaceItems() {
     const { space: id } = this.options;
+    const here = spaces().find(s => s.id === id), local = here && !here.machine && here.folder ? here : null;
     const command = (label, icon, name) => ({ label, icon, hint: formatShortcut(keys().find(b => b.section === "global"
       && (b.action === name || b.action === `${name}:${id}`))?.keys, window()?.platform === "macos"), action: () => {
       closeOverlay(props().overlay);
@@ -123,6 +124,11 @@ export class SidebarMenu {
     } });
     return [
       command("Rename", "square-pen", "space.rename"),
+      // A worktree of the space's project (of each of its repos, for a folder of several) with Claude Code started in it: the projects mod's.
+      ...(local ? [{ label: "New worktree session", icon: "git-branch", action: () => {
+        closeOverlay(props().overlay);
+        openOverlay({ mod: "projects", kind: "dialog", width: 440, height: 230, props: { create: { folder: local.folder } } });
+      } }] : []),
       ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },

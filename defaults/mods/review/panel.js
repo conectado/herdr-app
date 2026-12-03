@@ -5,7 +5,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { spaces, panes, agents, layout, hc, exec, run, openOverlay, theme, shared, setShared, window, notify, knownAgents, checking, settings } from "herdr";
 import { pull as readPull, jobLog } from "./github.js";
-import { commitsOf, fixPrompt, orderThreads, parseRank, rankPrompt, TRAILER } from "./shape.js";
+import { commitsOf, fixPrompt, orderThreads, parseRank, rankPrompt, stageOf, TRAILER } from "./shape.js";
 import { ask } from "./ask.js";
 
 const SPACES = "review.spaces", CHOICE = "review.choice", ALIVE = "review.alive";
@@ -68,14 +68,16 @@ async function scan(view, on) {
   const git = (args) => exec("git", ["--no-optional-locks", ...args], { cwd: on.folder });
   let tree = null;
   try {
-    const [log, status, ahead] = await Promise.all([
-      git(["log", "-n", "300", `--format=%h%x09%(trailers:key=${TRAILER},valueonly,separator=%x20)`]),
+    const [log, status, ahead, upstream] = await Promise.all([
+      git(["log", "-n", "300", `--format=%h%x09%at%x09%(trailers:key=${TRAILER},valueonly,separator=%x20)`]),
       git(["status", "--porcelain"]),
-      git(["log", "-n", "300", "--format=%h", "@{upstream}..HEAD"]), // fails without an upstream: then nothing is known to be pushed
+      // What no remote has: right whether or not the branch has an upstream, and after a rebase and a forced push.
+      git(["log", "-n", "300", "--format=%h", "HEAD", "--not", "--remotes"]),
+      git(["rev-parse", "--abbrev-ref", "@{upstream}"]),
     ]);
     if (log.code === 0) {
       tree = { commits: commitsOf(log.stdout), dirty: status.code === 0 ? status.stdout.split("\n").filter(Boolean).length : 0,
-        upstream: ahead.code === 0, unpushed: ahead.code === 0 ? ahead.stdout.split("\n").filter(Boolean) : null };
+        upstream: upstream.code === 0, unpushed: ahead.code === 0 ? ahead.stdout.split("\n").filter(Boolean) : [] };
     }
   } catch {}
   if (!tree || view.detailKey !== on.key || JSON.stringify(tree) === JSON.stringify(view.tree ?? null)) return false;
@@ -117,7 +119,8 @@ function push(view, on, cx) {
   cx.notify();
   cx.spawn(async (cx) => {
     try {
-      const r = await exec("git", ["push"], { cwd: on.folder, timeout: 180000 });
+      // Without an upstream the branch is published to origin under its own name.
+      const r = await exec("git", view.tree?.upstream ? ["push"] : ["push", "-u", "origin", "HEAD"], { cwd: on.folder, timeout: 180000 });
       if (r.code === 0) notify({ title: "Pushed", body: (r.stderr.trim().split("\n").at(-1) || "").slice(0, 200) });
       else notify({ title: "Couldn't push", body: r.stderr.trim().split("\n").slice(-3).join("\n"), level: "warning" });
     } catch (e) {
@@ -224,7 +227,13 @@ export function renderPanel(view, cx) {
   if (!checking() && (on.key !== view.detailKey || returned)) load(view, on, cx, returned, true);
   const pr = view.detail;
   // The commit dialog is another copy of this mod: it says so here, and the checkout is looked at again.
-  const committed = shared(COMMITTED)?.at;
+  // So does the reply dialog: then GitHub is asked again, for the new comment.
+  const committed = shared(COMMITTED)?.at, replied = shared("review.replied")?.at;
+  if (replied !== view.replied) {
+    const first = view.replied === undefined;
+    view.replied = replied;
+    if (!checking() && !first && on.key === view.detailKey) load(view, on, cx, true, true);
+  }
   if (!checking() && committed && committed !== view.committed) { view.committed = committed; cx.spawn(async (cx) => { if (await scan(view, on)) cx.notify(); }); }
   const several = (on.others ?? 0) > 0;
   const tools = h_flex().gap(2)
@@ -298,14 +307,13 @@ export function renderPanel(view, cx) {
     .hover((s) => s.opacity(0.85).text_color(t.foreground)).tooltip(tip).on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(label);
   // A thread being worked on: committed from here once the checkout holds its fix, then pushed.
   const workButtons = (th, id, commit) => {
-    const pushed = commit && tree.unpushed && !tree.unpushed.includes(commit);
     return h_flex().gap(4).flex_none()
       .when(!commit, (el) => el.child(small(`${id}-commit`, "Commit fix", tree.dirty ? `Commit the checkout's ${tree.dirty} changed ${tree.dirty === 1 ? "file" : "files"} as this thread's fix, under your name` : "Nothing is uncommitted in the checkout yet", tree.dirty > 0, () => {
         if (!tree.dirty) return notify({ title: "Nothing to commit", body: "The checkout has no uncommitted changes." });
         openOverlay({ mod: "review", kind: "dialog", width: 640, height: 540, props: { commit: { folder: on.folder, argv: view.argv,
           pull: { repo: pr.repo, number: pr.number, title: pr.title }, thread: { id: th.id, path: th.path, line: th.line, url: th.comments[0].url, comments: th.comments.map((c) => ({ author: c.author, body: c.body })) } } } });
       })))
-      .when(Boolean(commit) && !pushed, (el) => el.child(small(`${id}-push`, view.pushing ? "Pushing…" : "Push fix", tree.upstream ? "git push: this branch's commits go to its upstream" : "git push (this branch has no upstream yet, so git will say what to do)", true, (cx) => push(view, on, cx))))
+      .when(Boolean(commit), (el) => el.child(small(`${id}-push`, view.pushing ? "Pushing…" : "Push fix", tree.upstream ? "git push: this branch's commits go to its upstream" : "git push -u origin HEAD: this branch has no upstream yet", true, (cx) => push(view, on, cx))))
       .when(!commit, (el) => el.child(small(`${id}-back`, "×", "Not working on this one: back to Unresolved", false, (cx) => {
         const { [id]: _gone, ...rest } = sentItems();
         localStorage.setItem("sent", JSON.stringify(rest));
@@ -313,45 +321,57 @@ export function renderPanel(view, cx) {
       })));
   };
 
-  const thread = (th, working = false) => {
+  // Respond drafts a reply with Claude and posts what the person makes of it: the one thing here that writes to GitHub.
+  const respond = (th, id, commit) => small(`${id}-respond`, "Respond", "Reply on GitHub: Claude drafts it, you edit and send", Boolean(commit), () => openOverlay({ mod: "review", kind: "dialog", width: 640, height: 480,
+    props: { respond: { folder: on.folder, argv: view.argv, commit: commit ?? null, pull: { repo: pr.repo, number: pr.number },
+      thread: { id: th.id, path: th.path, line: th.line, comments: th.comments.map((c) => ({ author: c.author, body: c.body })) } } } }));
+
+  // `at`: where the thread stands (see stageOf), which decides its section, its mark and its buttons.
+  const thread = (th, at = null) => {
     const id = `thread-${th.id}`, isOpen = open[id] ?? false, first = th.comments[0];
-    const commit = tree.commits[first.url], pushed = commit && tree.unpushed && !tree.unpushed.includes(commit);
-    const state = !working ? null : commit ? `${pushed ? "pushed in" : "committed in"} ${commit}` : sent[id]?.mode === "discuss" ? "discussing" : "fixing";
+    const commit = at?.commit?.hash, pushed = at?.stage === "fixed", working = at?.stage === "working";
+    const state = pushed ? `pushed in ${commit}` : working ? (commit ? `committed in ${commit}` : sent[id]?.mode === "discuss" ? "discussing" : "fixing") : at?.reopened ? "new comment since the fix" : null;
     const where = `${th.path.split("/").at(-1)}${th.line ? `:${th.line}` : ""}`;
     return fold(id, isOpen, v_flex().flex_1().min_w(0).py(4)
       .child(h_flex().gap(6).items_center()
         .child(div().min_w(0).truncate().text_size(12).text_color(th.resolved ? t.muted : t.foreground).tooltip(th.path).child(where))
         .when(th.outdated, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("outdated")))
-        .when(Boolean(state), (el) => el.child(div().flex_none().text_size(10.5).text_color(commit ? t.ansi2 : t.ansi3)
-          .tooltip(pushed ? "Pushed. It stays here until the thread is resolved on GitHub." : commit ? "Committed here, not pushed yet" : "With the space's session").child(state)))
+        .when(Boolean(state), (el) => el.child(div().flex_none().text_size(10.5).text_color(at?.reopened ? t.blocked : commit ? t.ansi2 : t.ansi3)
+          .tooltip(pushed ? "Pushed. Resolve the thread on GitHub when the reviewer agrees." : at?.reopened ? "Someone answered after your fix was committed" : commit ? "Committed here, not pushed yet" : "With the space's session").child(state)))
         .child(div().flex_1())
         .when(th.comments.length > 1, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(th.comments.length))))
-        .when(mine && !th.resolved, (el) => el.child(working ? workButtons(th, id, commit) : fixButton(`fix-${id}`, { thread: th }))))
+        .when(mine && !th.resolved && !pushed, (el) => el.child(working ? workButtons(th, id, commit) : fixButton(`fix-${id}`, { thread: th })))
+        .when(pushed, (el) => el.child(respond(th, id, commit))))
       .when(Boolean(th.why) && !working, (el) => el.child(div().text_size(11).text_color(t.accent).truncate().tooltip(th.why).child(th.why)))
       .when(!isOpen, (el) => el.child(div().truncate().text_size(11.5).text_color(t.dim).child(`${first.author}: ${first.body.replace(/\s+/g, " ").slice(0, 200)}`))),
     () => v_flex().pl(26).pr(10).pb(8).gap(8).when(Boolean(th.hunk), (el) => el.child(hunkView(th, id))).children(th.comments.map((c, i) => v_flex().gap(2)
       .child(h_flex().gap(6).text_size(11).child(div().font_medium().text_color(t.foreground).child(c.author)).child(div().text_color(t.dim).child(ago(c.at))))
-      .child(div().text_size(12.5).child(TextView.markdown(`md-${id}-${i}`, c.body).raw_html(false).selectable(true))))));
+      .child(div().text_size(12.5).child(TextView.markdown(`md-${id}-${i}`, c.body).raw_html(false).selectable(true)))))
+      .when(!th.resolved && !pushed, (el) => el.child(h_flex().child(respond(th, `${id}-open`, commit)))));
   };
 
   const failing = pr.checks.filter((c) => c.state === "failure").length, running = pr.checks.filter((c) => c.state === "pending").length;
   const open_ = pr.threads.filter((th) => !th.resolved), resolved = pr.threads.filter((th) => th.resolved);
-  // Working on: the unresolved threads put before the session, and the ones a commit here names.
-  const isWork = (th) => mine && Boolean(sent[`thread-${th.id}`] || tree.commits[th.comments[0].url]);
-  const working = open_.filter(isWork), had = ranks()[on.key];
-  const unresolved = orderThreads(open_.filter((th) => !isWork(th)), had?.order);
+  // Each unresolved thread stands somewhere (see stageOf); on another's pull they are all just unresolved.
+  const stage = new Map(open_.map((th) => [th.id, mine ? stageOf(th, { sent: sent[`thread-${th.id}`], commit: tree.commits[th.comments[0].url], unpushed: tree.unpushed, login: pr.login })
+    : { stage: "unresolved", commit: null, reopened: false }]));
+  const staged = (name) => open_.filter((th) => stage.get(th.id).stage === name);
+  const working = staged("working"), fixed = staged("fixed"), had = ranks()[on.key];
+  const unresolved = orderThreads(staged("unresolved"), had?.order);
   const link = (id, text, action) => div().id(id).flex_none().text_color(t.accent).cursor_pointer().on_click((_e, cx) => action(cx)).child(text);
-  const order = !mine || open_.length < 2 ? null : h_flex().px(8).pb(3).gap(6).items_center().text_size(11).text_color(t.dim)
+  const order = !mine || unresolved.length < 2 ? null : h_flex().px(8).pb(3).gap(6).items_center().text_size(11).text_color(t.dim)
     .when(view.ranking === on.key, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(11).spin(900)).child(div().child("Claude is working out which to take first…")))
     .when(view.ranking !== on.key && Boolean(view.rankError), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.blocked).tooltip(view.rankError).child(`Couldn't order them: ${view.rankError}`)).child(link("rank-again", "Try again", (cx) => rank(view, on, cx, true))))
     .when(view.ranking !== on.key && !view.rankError && Boolean(had), (el) => el.child(div().flex_1().min_w(0).truncate().child("In the order Claude would take them")).child(link("rank-again", "Reorder", (cx) => rank(view, on, cx, true))))
     .when(view.ranking !== on.key && !view.rankError && !had, (el) => el.child(link("rank-again", "Ask Claude which to take first", (cx) => rank(view, on, cx, true))));
   const body = v_flex().id("review-body").flex_1().min_h(0).px(6).pb(10).gap(2).overflow_y_scrollbar()
-    .when(working.length > 0, (el) => el.child(section(`working-${pr.number}`, "Working on", working.length, t.ansi3, true, () => working.map((th) => thread(th, true)))))
+    .when(working.length > 0, (el) => el.child(section(`working-${pr.number}`, "Working on", working.length, t.ansi3, true, () => working.map((th) => thread(th, stage.get(th.id))))))
     .child(section(`checks-${pr.number}`, "Checks", failing ? `${failing} failing` : running ? `${running} running` : pr.checks.length ? "passing" : "none",
       failing ? t.blocked : running ? t.ansi3 : null, failing > 0, () => (pr.checks.length ? pr.checks.map(check) : [note("No checks reported for the last commit.")])))
     .child(section(`unresolved-${pr.number}`, "Unresolved", unresolved.length, unresolved.length ? t.blocked : null, true,
-      () => (unresolved.length ? [order, ...unresolved.map((th) => thread(th))].filter(Boolean) : [note(working.length ? "The rest are being worked on." : "No unresolved review threads.")])))
+      () => (unresolved.length ? [order, ...unresolved.map((th) => thread(th, stage.get(th.id)))].filter(Boolean) : [note(working.length || fixed.length ? "Nothing left to start on." : "No unresolved review threads.")])))
+    // Pushed and waiting for the reviewer: a new comment of theirs brings one back to Unresolved.
+    .when(fixed.length > 0, (el) => el.child(section(`fixed-${pr.number}`, "Fixed, unresolved", fixed.length, t.ansi2, false, () => fixed.map((th) => thread(th, stage.get(th.id))))))
     .when(resolved.length > 0, (el) => el.child(section(`resolved-${pr.number}`, "Resolved", resolved.length, null, false, () => resolved.map((th) => thread(th)))))
     .when(pr.reviews.length > 0, (el) => el.child(section(`reviews-${pr.number}`, "Reviews", pr.reviews.length, null, false, () => pr.reviews.map((r, i) => v_flex().px(8).py(5).gap(2)
       .child(h_flex().gap(6).text_size(11)

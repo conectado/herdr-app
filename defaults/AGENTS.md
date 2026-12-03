@@ -216,7 +216,9 @@ at `<worktrees.directory>/<project>/<branch>` (one folder per repo inside
 it for a project of several) and starts Claude Code there. When such a
 space closes, from anywhere, its worktrees are removed without force and a
 toast says so: branches always stay, and a worktree with uncommitted or
-untracked files stays too. Worktrees made elsewhere are never removed. This needs the Projects column to have been
+untracked files stays too. The Spaces sidebar's menu has the same as
+New worktree session, for the space's project, also when that is a folder
+of several repos (where its own New worktree is not offered). Worktrees made elsewhere are never removed. This needs the Projects column to have been
 shown once since the app started. Right-click a project or space for New
 session, Resume last session (`claude --continue`), Sessions, Open terminal
 and Close; sessions open as tabs in that space. Sessions lists that
@@ -279,14 +281,25 @@ the space's Claude Code session (`hc send`; with no agent in the space a
 new session starts on it). Discuss asks the session to place it in the
 pull's other changes and the codebase, explain it and propose, changing
 nothing until told; Auto-fix asks it to resolve it alone. Both tell it not
-to commit, push or reply on GitHub. A thread sent either way moves to
-Working on, at the top (its × puts it back). There, Commit fix opens a
+to commit, push or reply on GitHub. An unresolved thread of the person's pull stands in one of three
+sections. Unresolved: nothing done since the last thing someone else said.
+Working on, at the top: sent either way (its × puts it back), or fixed in
+a commit no remote has yet. Fixed, unresolved: a pushed commit names it and
+nobody has answered since; a reviewer's later comment brings it back to
+Unresolved, marked `new comment since the fix`. There, Commit fix opens a
 dialog listing the checkout's uncommitted files with a message Claude
 drafts and the person edits; accepting runs `git add -A` and a plain
 `git commit` (the person's own name, no co-author), the message ending
 with `Review-Thread: <the comment's address>`. A thread such a commit
-names shows `committed in <commit>` and Push fix (`git push`), then
-`pushed in <commit>` until it is resolved on GitHub. The checkout is
+names shows `committed in <commit>` and Push fix (`git push`, or
+`git push -u origin HEAD` for a branch without an upstream), then
+`pushed in <commit>` under Fixed, unresolved, however it was pushed: a
+commit counts as pushed when any remote has it, which holds after a rebase
+and a forced push. Respond (on a fixed thread, and inside any open
+unresolved one) opens a dialog with a reply Claude drafts and the person
+edits; Send posts it on the thread as the person. That is the only thing
+Herdr writes to GitHub, and it needs a token with Pull requests: Read and
+write; a read-only token is refused with a message saying so. The checkout is
 looked at every few seconds while the panel shows, and GitHub is asked
 again when the panel or the space comes back into view. When a pull of
 the person's has two or more unresolved threads, Claude orders them by
