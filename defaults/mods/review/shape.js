@@ -207,6 +207,11 @@ export function cleanBody(text, agent = false) {
   out = out.replace(/<!--[\s\S]*?-->/g, "").replace(/<picture>[\s\S]*?<\/picture>/gi, "").replace(/<(img|source)\b[^>]*>/gi, "")
     .replace(/<summary>([\s\S]*?)<\/summary>/gi, (_all, summary) => `\n\n**${summary.trim()}**\n\n`)
     .replace(/<br\s*\/?>/gi, "\n").replace(/<\/?(details|dl|dd|dt|sub|sup|p|div|span|picture)\b[^>]*>/gi, "\n");
+  // An icon taken out of "**<icon> Major**" leaves a space that stops it being bold.
+  out = out.split("\n").map((line) => {
+    const parts = line.split("**");
+    return parts.length % 2 === 0 ? line : parts.map((part, i) => (i % 2 ? part.trim() : part)).join("**");
+  }).join("\n");
   let fenced = false;
   const lines = out.split("\n").map((line) => {
     if (/^\s*(```|~~~)/.test(line)) { fenced = !fenced; return line; }

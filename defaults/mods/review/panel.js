@@ -7,6 +7,7 @@ import { spaces, panes, agents, layout, hc, exec, run, openOverlay, theme, share
 import { pull as readPull, jobLog } from "./github.js";
 import { commitsOf, fixPrompt, orderThreads, parseRank, rankPrompt, stageOf, TRAILER } from "./shape.js";
 import { ask } from "./ask.js";
+import { inCheckout } from "./git.js";
 
 const SPACES = "review.spaces", CHOICE = "review.choice", ALIVE = "review.alive";
 // A commit was made in the commit dialog, for the panel to look at the checkout again: { at }.
@@ -120,7 +121,7 @@ function push(view, on, cx) {
   cx.spawn(async (cx) => {
     try {
       // Without an upstream the branch is published to origin under its own name.
-      const r = await exec("git", view.tree?.upstream ? ["push"] : ["push", "-u", "origin", "HEAD"], { cwd: on.folder, timeout: 180000 });
+      const r = await inCheckout(on.folder, "git", view.tree?.upstream ? ["push"] : ["push", "-u", "origin", "HEAD"], { timeout: 600000 });
       if (r.code === 0) notify({ title: "Pushed", body: (r.stderr.trim().split("\n").at(-1) || "").slice(0, 200) });
       else notify({ title: "Couldn't push", body: r.stderr.trim().split("\n").slice(-3).join("\n"), level: "warning" });
     } catch (e) {
@@ -343,7 +344,7 @@ export function renderPanel(view, cx) {
         .when(mine && !th.resolved && !pushed, (el) => el.child(working ? workButtons(th, id, commit) : fixButton(`fix-${id}`, { thread: th })))
         .when(pushed, (el) => el.child(respond(th, id, commit))))
       .when(Boolean(th.why) && !working, (el) => el.child(div().text_size(11).text_color(t.accent).truncate().tooltip(th.why).child(th.why)))
-      .when(!isOpen, (el) => el.child(div().truncate().text_size(11.5).text_color(t.dim).child(`${first.author}: ${first.body.replace(/\s+/g, " ").slice(0, 200)}`))),
+      .when(!isOpen, (el) => el.child(div().truncate().text_size(11.5).text_color(t.dim).child(`${first.author}: ${first.body.replace(/[*`_>#]+/g, "").replace(/\s+/g, " ").trim().slice(0, 200)}`))),
     () => v_flex().pl(26).pr(10).pb(8).gap(8).when(Boolean(th.hunk), (el) => el.child(hunkView(th, id))).children(th.comments.map((c, i) => v_flex().gap(2)
       .child(h_flex().gap(6).text_size(11).child(div().font_medium().text_color(t.foreground).child(c.author)).child(div().text_color(t.dim).child(ago(c.at))))
       .child(div().text_size(12.5).child(TextView.markdown(`md-${id}-${i}`, c.body).raw_html(false).selectable(true)))))

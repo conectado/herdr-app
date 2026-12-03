@@ -9,6 +9,7 @@ import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
 import { exec, theme, props, setShared, closeOverlay, notify, checking, settings } from "herdr";
 import { ask, messagePrompt } from "./ask.js";
 import { commitMessage, TRAILER } from "./shape.js";
+import { inCheckout } from "./git.js";
 
 const COMMITTED = "review.committed";
 
@@ -51,10 +52,10 @@ function commit(view, cx) {
   cx.notify();
   cx.spawn(async (cx) => {
     try {
-      const add = await exec("git", ["add", "-A"], { cwd: folder });
+      const add = await inCheckout(folder, "git", ["add", "-A"]);
       if (add.code !== 0) throw new Error(add.stderr.trim() || "git add failed.");
       // Hooks may run here: give them time.
-      const made = await exec("git", ["commit", "-m", message], { cwd: folder, timeout: 600000 });
+      const made = await inCheckout(folder, "git", ["commit", "-m", message], { timeout: 600000 });
       if (made.code !== 0) throw new Error((made.stderr.trim() || made.stdout.trim()).split("\n").slice(-12).join("\n") || "git commit failed.");
       setShared(COMMITTED, { at: Date.now() });
       notify({ title: "Committed the fix", body: message.split("\n")[0] });

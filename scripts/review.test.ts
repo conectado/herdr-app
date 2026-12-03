@@ -210,3 +210,8 @@ test("a thread is unresolved, being worked on, or fixed, and a reviewer's new wo
   expect(stageOf(again, { login: "gabi", commit, unpushed: [], sent: { mode: "discuss", at: at("2026-12-01T15:00:00Z") } }).stage).toBe("working");
   expect(stageOf(again, { login: "gabi", commit: { hash: "def", at: at("2026-12-01T16:00:00Z") }, unpushed: [] }).stage).toBe("fixed");
 });
+
+test("an icon inside bold text doesn't leave the bold broken", () => {
+  expect(cleanBody('**<picture><img src="x.svg"></picture> Major** · **Functional Correctness** · **Quick win**\nReject it.')).toBe("**Major** · **Functional Correctness** · **Quick win**  \nReject it.");
+  expect(cleanBody("a ** b and **c**")).toBe("a ** b and **c**"); // a lone pair of stars is left alone
+});

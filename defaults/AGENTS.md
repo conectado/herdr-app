@@ -291,7 +291,9 @@ Unresolved, marked `new comment since the fix`. There, Commit fix opens a
 dialog listing the checkout's uncommitted files with a message Claude
 drafts and the person edits; accepting runs `git add -A` and a plain
 `git commit` (the person's own name, no co-author), the message ending
-with `Review-Thread: <the comment's address>`. A thread such a commit
+with `Review-Thread: <the comment's address>`. Commit and push run
+through `direnv exec` when the checkout has an `.envrc`, so git hooks find
+the dev shell's tools. A thread such a commit
 names shows `committed in <commit>` and Push fix (`git push`, or
 `git push -u origin HEAD` for a branch without an upstream), then
 `pushed in <commit>` under Fixed, unresolved, however it was pushed: a
