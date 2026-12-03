@@ -2,15 +2,18 @@
 //
 // Props: { view: "pulls" } lists the person's open pull requests (theirs, and
 // the ones they review) and says which one each open space is on.
+// { view: "panel" } is the shown space's pull request beside its panes (panel.js).
 // { token: { owners, space } } is the dialog that takes a token: for one of
 // those owners (the shown space's, first by default) or for the rest.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spaces, panes, exec, theme, run, props, shared, setShared, window, checking, openOverlay, closeOverlay, notify } from "herdr";
 import { lists, saveToken } from "./github.js";
+import { initPanel, renderPanel } from "./panel.js";
 import { expiring, ownersOf, pickPull, pullKey, pullsFor, remotesOf } from "./shape.js";
 
-// Which pull each open space is on, for every mod: { [space id]: { key, repo, number, role, ci, unresolved, pending } }.
+// Which pull each open space is on, for every mod: { [space id]: { key, repo, number, role, ci, unresolved, folder, others, pending } },
+// `key` null and `pending` the pulls to pick from ({ key, repo, number, title }) while several match.
 const SPACES = "review.spaces";
 // The pull a person picked for a folder on several: { [folder]: "owner/name#n" }.
 const CHOICE = "review.choice";
@@ -18,6 +21,8 @@ const CHOICE = "review.choice";
 const OPEN = "projects.pull.open";
 // A token was saved in the dialog, for the list to ask again: { at }.
 const TOKEN = "review.token";
+// When the lists were last asked for, so the panel knows whether anything matches spaces to pulls.
+const ALIVE = "review.alive";
 
 const icon = (name, size = 14) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 
@@ -49,6 +54,7 @@ export default class Review extends View {
       cx.timer.after(100, () => this.input.focus());
       return;
     }
+    if (props()?.view === "panel") return initPanel(this, cx);
     this.pulls = { mine: [], reviewing: [] };
     this.checkouts = new Map();
     this.saved = shared(TOKEN)?.at;
@@ -67,6 +73,7 @@ export default class Review extends View {
     if (!rendering) cx.notify();
     cx.spawn(async (cx) => {
       try {
+        setShared(ALIVE, Date.now());
         this.pulls = await lists();
         this.warn();
         this.error = null;
@@ -101,21 +108,23 @@ export default class Review extends View {
     this.matching = true;
     cx.spawn(async (cx) => {
       const pulls = [...this.pulls.mine, ...this.pulls.reviewing], choice = shared(CHOICE) ?? {}, found = {};
+      let waited = false;
       for (const space of local) {
         const folder = place(space, all);
         if (!folder) continue;
         const key = `${folder}\n${space.branch ?? ""}`;
         if (!this.checkouts.has(key)) {
+          waited = true;
           try { this.checkouts.set(key, await checkout(folder)); } catch { this.checkouts.set(key, null); }
         }
-        const { pull, pending } = pickPull(pullsFor(this.checkouts.get(key), pulls), choice[folder]);
-        if (pull) found[space.id] = { key: pullKey(pull), repo: pull.repo, number: pull.number, role: pull.role, ci: pull.ci, unresolved: pull.unresolved, pending: 0 };
-        else if (pending.length) found[space.id] = { key: null, pending: pending.length };
+        const matches = pullsFor(this.checkouts.get(key), pulls), { pull, pending } = pickPull(matches, choice[folder]);
+        if (pull) found[space.id] = { key: pullKey(pull), repo: pull.repo, number: pull.number, role: pull.role, ci: pull.ci, unresolved: pull.unresolved, folder, others: matches.length - 1, pending: [] };
+        else if (pending.length) found[space.id] = { key: null, folder, pending: pending.map((p) => ({ key: pullKey(p), repo: p.repo, number: p.number, title: p.title })) };
       }
       this.matched = now;
       this.matching = false;
       if (JSON.stringify(shared(SPACES) ?? {}) !== JSON.stringify(found)) setShared(SPACES, found);
-      cx.notify();
+      if (waited) cx.notify(); // with every checkout known this still runs inside render, which may not ask for another
     });
   }
 
@@ -217,6 +226,7 @@ export default class Review extends View {
 
   render(cx) {
     if (props()?.token) return this.dialog();
+    if (props()?.view === "panel") return renderPanel(this, cx);
     const t = theme(), saved = shared(TOKEN);
     if (!checking() && saved?.at && saved.at !== this.saved) { this.saved = saved.at; this.refresh(cx, true); }
     if (!checking() && !this.loading && !this.error) this.match(cx);

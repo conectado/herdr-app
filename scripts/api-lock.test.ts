@@ -41,6 +41,7 @@ const KITCHEN_SINK_ALLOWLIST = new Map<string, string>([
   ["global::ShellFetchResponse.status", "fetch response property; covered by herdr-shell http_request tests"],
   ["global::ShellFetchResponse.ok", "fetch response property; covered by herdr-shell http_request tests"],
   ["global::ShellFetchResponse.url", "fetch response property; covered by herdr-shell http_request tests"],
+  ["global::ShellFetchResponse.headers", "fetch response property; covered by herdr-shell http_request tests"],
   ["global::ShellFetchResponse.text", "fetch response method; covered by herdr-shell http_request tests"],
   ["global::ShellFetchResponse.json", "fetch response method; covered by herdr-shell http_request tests"],
   ["fs/promises::readFile", "touches the filesystem; covered by herdr-shell fs tests"],

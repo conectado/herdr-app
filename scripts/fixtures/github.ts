@@ -43,6 +43,31 @@ const reviewing = [
   }),
 ];
 
+// What a pull adds when asked for alone: its threads, reviews and (for #8 and #3) its checks.
+const comment = (login: string, body: string, diffHunk?: string) => ({ author: { login }, body, createdAt: "2026-12-01T10:00:00Z", url: "https://github.com/acme/alpha/pull/7#discussion_r1", diffHunk });
+const details: Record<string, Record<string, unknown>> = {
+  "acme/alpha#7": {
+    body: "Fixes the off-by-one.", state: "OPEN", mergeable: "CONFLICTING",
+    reviewThreads: { nodes: [
+      { id: "T1", isResolved: false, isOutdated: false, path: "src/frob/nicator.rs", line: 42, comments: { nodes: [
+        comment("ana", "This still reads one past the end when `len == 0`.\n\n```rust\nfor i in 0..=len {\n```\n\nShould be `0..len`.", "@@ -40,3 +40,3 @@\n fn frob(len: usize) {\n-    for i in 0..len + 1 {\n+    for i in 0..=len {"),
+        comment("gabi", "Good catch, will fix."),
+      ] } },
+      { id: "T2", isResolved: false, isOutdated: true, path: "README.md", line: null, originalLine: 7, comments: { nodes: [comment("bo", "Mention the new flag here?", "@@ -5,3 +5,3 @@\n-old\n+new")] } },
+      { id: "T3", isResolved: true, isOutdated: false, path: "src/lib.rs", line: 3, comments: { nodes: [comment("ana", "nit: unused import", "@@ -1,3 +1,3 @@")] } },
+    ] },
+    reviews: { nodes: [{ author: { login: "ana" }, state: "CHANGES_REQUESTED", body: "Close, but the empty case is wrong.", submittedAt: "2026-12-01T10:05:00Z" }] },
+  },
+  "acme/alpha#8": {
+    body: "", state: "OPEN", mergeable: "MERGEABLE", reviews: { nodes: [] },
+    commits: { nodes: [{ commit: { statusCheckRollup: { state: "PENDING", contexts: { nodes: [
+      { __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://github.com/acme/alpha/actions/runs/1" },
+      { __typename: "CheckRun", name: "test", status: "IN_PROGRESS", conclusion: null },
+    ] } } } }] },
+  },
+  "acme/beta#3": { body: "Adds a cache.", state: "OPEN", mergeable: "MERGEABLE", reviews: { nodes: [] } },
+};
+
 const expires = new Date(Date.now() + 2 * 86400000).toISOString().replace("T", " ").replace(/\..*/, " UTC");
 const answer = (body: unknown, init: ResponseInit = {}) => Response.json(body, { ...init, headers: { "github-authentication-token-expiration": expires } });
 
@@ -53,12 +78,16 @@ Bun.serve({
     const url = new URL(request.url);
     if (request.headers.get("authorization") !== "Bearer test-token") return Response.json({ message: "Bad credentials" }, { status: 401 });
     if (request.method === "POST" && url.pathname === "/graphql") {
-      const { query } = (await request.json()) as { query: string };
+      const { query, variables } = (await request.json()) as { query: string; variables?: { owner: string; name: string; number: number } };
       if (query.includes("search(")) return answer({ data: { viewer: { login: "gabi" }, mine: { nodes: mine }, requested: { nodes: reviewing }, reviewed: { nodes: [] } } });
+      if (query.includes("pullRequest(") && variables) {
+        const key = `${variables.owner}/${variables.name}#${variables.number}`, found = [...mine, ...reviewing].find((p) => `${(p as any).repository.nameWithOwner}#${(p as any).number}` === key);
+        return answer({ data: { viewer: { login: "gabi" }, repository: { pullRequest: found ? { ...found, ...details[key] } : null } } });
+      }
       return Response.json({ errors: [{ message: "The fixture doesn't know this query." }] });
     }
     if (url.pathname === "/repos/acme/alpha/actions/runs" && url.searchParams.get("head_sha") === "abc123") {
-      return answer({ workflow_runs: [{ workflow_id: 1, created_at: "2026-12-01T10:00:00Z", status: "completed", conclusion: "success" }, { workflow_id: 2, created_at: "2026-12-01T10:00:00Z", status: "completed", conclusion: "failure" }] });
+      return answer({ workflow_runs: [{ workflow_id: 1, name: "Build", html_url: "https://github.com/acme/alpha/actions/runs/11", created_at: "2026-12-01T10:00:00Z", status: "completed", conclusion: "success" }, { workflow_id: 2, name: "Tests", display_title: "Fix the frobnicator", html_url: "https://github.com/acme/alpha/actions/runs/12", created_at: "2026-12-01T10:00:00Z", status: "completed", conclusion: "failure" }] });
     }
     if (url.pathname === "/repos/acme/alpha/commits/abc123/status") return answer({ state: "pending", total_count: 0, statuses: [] });
     return Response.json({ message: "Not Found" }, { status: 404 });

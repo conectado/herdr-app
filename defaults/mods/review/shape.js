@@ -145,3 +145,67 @@ export function expiring(tokens, now, days = 3) {
   return tokens.filter((t) => t.expires && t.expires - now <= days * 86400000).sort((a, b) => a.expires - b.expires)
     .map((t) => ({ owner: t.owner, expires: t.expires, days: Math.max(0, Math.ceil((t.expires - now) / 86400000)) }));
 }
+
+const CHECK = { SUCCESS: "success", NEUTRAL: "success", SKIPPED: "success", FAILURE: "failure", ERROR: "failure", TIMED_OUT: "failure", CANCELLED: "failure",
+  STARTUP_FAILURE: "failure", STALE: "failure", ACTION_REQUIRED: "pending", PENDING: "pending", EXPECTED: "pending" };
+const ORDER = { failure: 0, pending: 1, success: 2 };
+
+// A check run or status context of a rollup: { id, name, state, url, summary }.
+function shapeCheck(node) {
+  if (node?.__typename === "StatusContext") {
+    return { id: `status:${node.context}`, name: node.context ?? "", state: CHECK[node.state] ?? "pending", url: node.targetUrl ?? null, summary: node.description ?? "" };
+  }
+  if (!node?.name) return null;
+  const state = node.status && node.status !== "COMPLETED" ? "pending" : CHECK[node.conclusion] ?? "pending";
+  return { id: `check:${node.name}`, name: node.name, state, url: node.detailsUrl ?? null, summary: [node.title, node.summary].filter(Boolean).join("\n\n") };
+}
+
+// A commit's workflow runs as checks, where the rollup can't be read: the latest of each workflow.
+export function checksOfRuns(runs) {
+  const latest = new Map();
+  for (const run of runs ?? []) {
+    const had = latest.get(run.workflow_id);
+    if (!had || String(run.created_at) > String(had.created_at)) latest.set(run.workflow_id, run);
+  }
+  return [...latest.values()].map((run) => ({ id: `run:${run.workflow_id}`, name: run.name ?? `Workflow ${run.workflow_id}`, url: run.html_url ?? null, summary: run.display_title ?? "",
+    state: run.status !== "completed" || run.conclusion === "action_required" ? "pending" : ["success", "skipped", "neutral"].includes(run.conclusion) ? "success" : "failure" }))
+    .sort(byState);
+}
+
+const byState = (a, b) => ORDER[a.state] - ORDER[b.state] || a.name.localeCompare(b.name);
+
+// One pull request in full, for the panel: the list's fields, and
+//   checks: [{ id, name, state, url, summary }], failing first (a name once: its last run),
+//   threads: [{ id, resolved, outdated, path, line, hunk, comments: [{ author, body, at, url }] }], unresolved first,
+//   reviews: [{ author, state, body, at }], the ones that say something, newest first.
+export function shapeDetail(node, login) {
+  const pull = shapePull(node, login);
+  if (!pull) return null;
+  const checks = new Map();
+  for (const context of node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? []) {
+    const check = shapeCheck(context);
+    if (check) checks.set(check.id, check);
+  }
+  const threads = (node.reviewThreads?.nodes ?? []).filter((t) => t?.comments?.nodes?.length).map((t) => ({
+    id: t.id, resolved: Boolean(t.isResolved), outdated: Boolean(t.isOutdated), path: t.path ?? "", line: t.line ?? t.originalLine ?? null,
+    hunk: t.comments.nodes[0].diffHunk ?? "",
+    comments: t.comments.nodes.map((c) => ({ author: c.author?.login ?? "ghost", body: c.body ?? "", at: c.createdAt ?? null, url: c.url ?? null })),
+  })).sort((a, b) => Number(a.resolved) - Number(b.resolved));
+  const reviews = (node.reviews?.nodes ?? []).filter((r) => r && (r.body?.trim() || ["APPROVED", "CHANGES_REQUESTED"].includes(r.state)))
+    .map((r) => ({ author: r.author?.login ?? "ghost", state: r.state, body: r.body ?? "", at: r.submittedAt ?? null }))
+    .sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  return { ...pull, body: node.body ?? "", mergeable: node.mergeable ?? null, state: node.state ?? "OPEN", checks: [...checks.values()].sort(byState), threads, reviews };
+}
+
+// What Fix sends to the checkout's agent: the thread or failing check, and what not to do.
+export function fixPrompt(pull, item) {
+  const head = `This is from the review of pull request ${pull.repo}#${pull.number} ("${pull.title}"), whose branch ${pull.head} is checked out here.`;
+  const tail = "Fix it in this checkout. Do not push, and do not reply on GitHub: I will review the change first.";
+  if (item.thread) {
+    const t = item.thread;
+    const talk = t.comments.map((c) => `${c.author}: ${c.body.trim()}`).join("\n\n");
+    return `${head}\n\nUnresolved review thread on ${t.path}${t.line ? `:${t.line}` : ""}${t.outdated ? " (the code has changed since the comment)" : ""}:\n\n${talk}\n\n${t.hunk ? `The diff it is on:\n\n${t.hunk}\n\n` : ""}${tail}`;
+  }
+  const c = item.check;
+  return `${head}\n\nThe check "${c.name}" is failing${c.url ? ` (${c.url})` : ""}.${c.summary ? `\n\n${c.summary.trim()}` : ""}\n\nFind out why, reproducing it locally if you can. ${tail}`;
+}

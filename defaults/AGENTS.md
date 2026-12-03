@@ -263,6 +263,20 @@ branch's checkout among the projects by their remotes and opens a space
 there, or makes a worktree for it under `<worktrees.directory>` (the
 branch fetched from the pull, so a fork's works) and opens that.
 
+The Review button in the tab bar shows the shown space's pull request
+beside its panes (the `review` mod, `{ "view": "panel" }`, a third child
+of `panel-body`): its title, state and branches, then folds for Checks
+(failing first; open one for its summary and link), Unresolved and
+Resolved review threads (open one for its comments) and Reviews. It asks
+GitHub when the space changes, every minute while it shows, and with its
+button. On the person's own pull, each failing check and unresolved
+thread has Fix: the check or thread, its file, line and diff are sent to
+the space's Claude Code session (`hc send`; with no agent in the space a
+new session starts on it), with the instruction not to push or reply on
+GitHub. A branch that is the head of several pulls asks which one first;
+the layers button asks again. The spaces are matched to pulls by the list
+in the Projects column, so that column must have been shown once.
+
 A new tab running Claude Code gets a console: a shell in a narrow pane to
 its right (about a third of the tab, at least 320 px), named Console, with
 the keyboard left in the session. It is a pane like any other: drag its

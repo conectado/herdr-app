@@ -653,7 +653,7 @@ export default class Projects extends View {
         .children(named(entry.name ?? space.branch ?? "main checkout", liveTitle(space, all) || titles.get(entry.folder)))
         // The pull request this checkout is on, as the review mod found it: red when its checks fail.
         .when(Boolean(pulls[space.id]), (el) => el.child(div().flex_none().text_size(11).text_color(pulls[space.id].ci === "failure" ? t.ansi1 : t.dim)
-          .child(pulls[space.id].key ? `#${pulls[space.id].number}` : `${pulls[space.id].pending} PRs`)))
+          .child(pulls[space.id].key ? `#${pulls[space.id].number}` : `${pulls[space.id].pending.length} PRs`)))
         .when(Boolean(space.status), (el) => el.child(div().size(6).rounded(3).flex_none().bg(t[space.status] ?? t.idle)));
     })];
   }

@@ -8,7 +8,7 @@
 // Enterprise's).
 import { appHome, readTextFile, exec } from "herdr";
 import * as fs from "fs/promises";
-import { ciOf, expiryOf, mergeLists, shapeLists, tokensOf } from "./shape.js";
+import { checksOfRuns, ciOf, expiryOf, mergeLists, shapeDetail, shapeLists, tokensOf } from "./shape.js";
 
 export const TOKENS_FILE = "github-tokens.json";
 const SINGLE_FILE = "github-token";
@@ -111,4 +111,43 @@ export async function lists() {
   const bad = answers.filter((a) => a.status === "rejected").map((a) => a.reason);
   if (!good.length) throw bad[0];
   return { ...mergeLists(good), problems: bad.map((e) => String(e?.message ?? e)), tokens: asked.map(({ owner, expires }) => ({ owner, expires })) };
+}
+
+const DETAIL = `query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    number title url body state isDraft updatedAt reviewDecision mergeable headRefName headRefOid baseRefName
+    author { login }
+    repository { nameWithOwner }
+    headRepository { nameWithOwner }
+    commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes {
+      __typename
+      ... on CheckRun { name status conclusion detailsUrl title summary }
+      ... on StatusContext { context state targetUrl description }
+    } } } } } }
+    reviewThreads(first: 100) { nodes { id isResolved isOutdated path line originalLine
+      comments(first: 50) { nodes { author { login } body createdAt url diffHunk } } } }
+    reviews(last: 40) { nodes { author { login } state body submittedAt } }
+  } }
+}`;
+
+// One pull request in full (see shapeDetail), read with its owner's token, else the one for the rest.
+export async function pull(repo, number) {
+  const { tokens, api } = await access();
+  const [owner, name] = repo.split("/");
+  const token = tokens[owner.toLowerCase()] ?? tokens["*"] ?? Object.values(tokens)[0];
+  if (!token) throw new GitHubError("No token yet.", true);
+  const to = { api, owner: owner.toLowerCase(), token };
+  const data = await graphql(to, DETAIL, { owner, name, number });
+  const detail = shapeDetail(data.repository?.pullRequest, data.viewer?.login);
+  if (!detail) throw new GitHubError(`GitHub has no pull request ${repo}#${number} for this token.`);
+  // Without a rollup (see fillChecks), the checks are the head commit's workflow runs.
+  if (!detail.checks.length && detail.sha) {
+    try {
+      const [runs, status] = await Promise.all([rest(to, `/repos/${repo}/actions/runs?head_sha=${detail.sha}&per_page=100`), rest(to, `/repos/${repo}/commits/${detail.sha}/status`)]);
+      detail.checks = checksOfRuns(runs?.workflow_runs);
+      detail.ci = detail.ci ?? ciOf(runs?.workflow_runs, status);
+    } catch {}
+  }
+  return detail;
 }

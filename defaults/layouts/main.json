@@ -445,6 +445,16 @@
                               "bare": true
                             }
                           }
+                        },
+                        {
+                          "id": "review",
+                          "type": "block",
+                          "content": {
+                            "mod": "review",
+                            "props": {
+                              "view": "panel"
+                            }
+                          }
                         }
                       ]
                     }

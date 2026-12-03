@@ -22345,6 +22345,8 @@ interface ShellFetchResponse {
   readonly status: number;
   readonly ok: boolean;
   readonly url: string;
+  /** The response headers, names in lower case. */
+  readonly headers: Record<string, string>;
   text(): Promise<string>;
   json(): Promise<unknown>;
 }

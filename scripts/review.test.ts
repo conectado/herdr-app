@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
+import { checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
 
 const node = (over: Record<string, unknown> = {}) => ({
   number: 7, title: "Fix it", url: "https://github.com/Acme/app/pull/7", isDraft: false, updatedAt: "2026-12-01T10:00:00Z",
@@ -99,4 +99,40 @@ test("a token's expiry is read from GitHub's header and warned about three days 
   const tokens = [{ owner: "far", expires: now + 10 * day }, { owner: "soon", expires: now + 2.5 * day }, { owner: "edge", expires: now + 3 * day },
     { owner: "gone", expires: now - day }, { owner: "forever", expires: null }];
   expect(expiring(tokens, now)).toEqual([{ owner: "gone", expires: now - day, days: 0 }, { owner: "soon", expires: now + 2.5 * day, days: 3 }, { owner: "edge", expires: now + 3 * day, days: 3 }]);
+});
+
+test("a pull in full has its checks failing first, threads unresolved first and reviews that say something", () => {
+  const detail = shapeDetail(node({
+    body: "What it does", mergeable: "MERGEABLE", state: "OPEN",
+    commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { nodes: [
+      { __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "u1" },
+      { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "u2", title: "2 failed", summary: "boom" },
+      { __typename: "CheckRun", name: "lint", status: "IN_PROGRESS", conclusion: null },
+      { __typename: "StatusContext", context: "deploy/preview", state: "SUCCESS", targetUrl: "u3", description: "ready" },
+      { __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "FAILURE" },
+    ] } } } }] },
+    reviewThreads: { nodes: [
+      { id: "T1", isResolved: true, isOutdated: false, path: "a.rs", line: 3, comments: { nodes: [{ author: { login: "ana" }, body: "nit", createdAt: "2026-12-01T10:00:00Z", diffHunk: "@@ -1 +1 @@" }] } },
+      { id: "T2", isResolved: false, isOutdated: true, path: "b.rs", line: null, originalLine: 9, comments: { nodes: [{ author: null, body: "why?", createdAt: "2026-12-01T11:00:00Z", diffHunk: "@@ -9 +9 @@\n-x\n+y" }, { author: { login: "gabi" }, body: "because", createdAt: "2026-12-01T12:00:00Z" }] } },
+      { id: "T3", isResolved: false, comments: { nodes: [] } },
+    ] },
+    reviews: { nodes: [{ author: { login: "ana" }, state: "COMMENTED", body: "", submittedAt: "2026-12-01T10:00:00Z" }, { author: { login: "ana" }, state: "CHANGES_REQUESTED", body: "", submittedAt: "2026-12-01T11:00:00Z" },
+      { author: { login: "bo" }, state: "COMMENTED", body: "looks close", submittedAt: "2026-12-01T12:00:00Z" }] },
+  }), "gabi")!;
+  expect(detail.checks.map((c) => [c.name, c.state])).toEqual([["build", "failure"], ["test", "failure"], ["lint", "pending"], ["deploy/preview", "success"]]);
+  expect(detail.checks[1].summary).toBe("2 failed\n\nboom");
+  expect(detail.threads.map((t) => [t.id, t.resolved, t.line])).toEqual([["T2", false, 9], ["T1", true, 3]]);
+  expect(detail.threads[0].comments.map((c) => c.author)).toEqual(["ghost", "gabi"]);
+  expect(detail.reviews.map((r) => r.author)).toEqual(["bo", "ana"]);
+  expect(detail).toMatchObject({ number: 7, role: "author", body: "What it does", mergeable: "MERGEABLE" });
+
+  const fix = fixPrompt(detail, { thread: detail.threads[0] });
+  expect(fix).toContain("Acme/app#7");
+  expect(fix).toContain("b.rs:9 (the code has changed since the comment)");
+  expect(fix).toContain("ghost: why?\n\ngabi: because");
+  expect(fix).toContain("-x\n+y");
+  expect(fix).toContain("Do not push");
+  expect(fixPrompt(detail, { check: detail.checks[1] })).toContain('The check "test" is failing (u2).\n\n2 failed\n\nboom');
+  expect(checksOfRuns([{ workflow_id: 1, name: "CI", created_at: "a", status: "completed", conclusion: "failure", html_url: "h" }, { workflow_id: 1, name: "CI", created_at: "b", status: "completed", conclusion: "success", html_url: "h2" },
+    { workflow_id: 2, name: "Docs", created_at: "a", status: "queued", conclusion: null }]).map((c) => [c.name, c.state, c.url])).toEqual([["Docs", "pending", undefined ?? null], ["CI", "success", "h2"]]);
 });
