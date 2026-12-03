@@ -3,11 +3,14 @@
 // sends a failing check or an unresolved thread to the space's agent.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { spaces, panes, agents, layout, hc, exec, run, theme, shared, setShared, window, notify, knownAgents, checking, settings } from "herdr";
+import { spaces, panes, agents, layout, hc, exec, run, openOverlay, theme, shared, setShared, window, notify, knownAgents, checking, settings } from "herdr";
 import { pull as readPull, jobLog } from "./github.js";
-import { commitsOf, fixPrompt, TRAILER } from "./shape.js";
+import { commitsOf, fixPrompt, orderThreads, parseRank, rankPrompt, TRAILER } from "./shape.js";
+import { ask } from "./ask.js";
 
 const SPACES = "review.spaces", CHOICE = "review.choice", ALIVE = "review.alive";
+// A commit was made in the commit dialog, for the panel to look at the checkout again: { at }.
+const COMMITTED = "review.committed";
 
 const icon = (name, size = 14) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 const findNode = (node, id) => (!node ? null : node.id === id ? node : (node.children ?? []).reduce((found, child) => found ?? findNode(child, id), null));
@@ -32,9 +35,15 @@ export function initPanel(view, cx) {
   view.argv = ["claude"];
   if (checking()) return;
   knownAgents().then((list) => { view.argv = list.find((a) => a.key === "claude")?.run ?? ["claude"]; }, () => {});
-  // Checks and reviews move on their own; asked again only while someone can see them.
-  cx.timer.every(60000, (cx) => {
-    if (view.detailKey && showing() && window()?.active !== false) load(view, view.wanted, cx, true);
+  // Checks and reviews move on their own, and commits land in the checkout: looked at only
+  // while someone can see them. GitHub is asked each minute and whenever the panel comes
+  // back into view; the checkout, which is cheap, every few seconds.
+  cx.timer.every(5000, (cx) => {
+    const seen = Boolean(view.detailKey) && showing() && window()?.active !== false, back = seen && !view.seen;
+    view.seen = seen;
+    if (!seen) return;
+    if (back || Date.now() - (view.loadedAt ?? 0) > 60000) return load(view, view.wanted, cx, true);
+    scan(view, view.wanted).then((changed) => { if (changed) cx.notify(); }, () => {});
   });
 }
 
@@ -52,6 +61,74 @@ function toggle(id, open, cx) {
   cx.notify();
 }
 
+// The checkout, as far as the panel cares: the commits that name a thread (see
+// TRAILER), which of them aren't pushed, and whether anything is uncommitted.
+// Resolves true when any of it changed.
+async function scan(view, on) {
+  const git = (args) => exec("git", ["--no-optional-locks", ...args], { cwd: on.folder });
+  let tree = null;
+  try {
+    const [log, status, ahead] = await Promise.all([
+      git(["log", "-n", "300", `--format=%h%x09%(trailers:key=${TRAILER},valueonly,separator=%x20)`]),
+      git(["status", "--porcelain"]),
+      git(["log", "-n", "300", "--format=%h", "@{upstream}..HEAD"]), // fails without an upstream: then nothing is known to be pushed
+    ]);
+    if (log.code === 0) {
+      tree = { commits: commitsOf(log.stdout), dirty: status.code === 0 ? status.stdout.split("\n").filter(Boolean).length : 0,
+        upstream: ahead.code === 0, unpushed: ahead.code === 0 ? ahead.stdout.split("\n").filter(Boolean) : null };
+    }
+  } catch {}
+  if (!tree || view.detailKey !== on.key || JSON.stringify(tree) === JSON.stringify(view.tree ?? null)) return false;
+  view.tree = tree;
+  return true;
+}
+
+// Claude's order for a pull's unresolved threads, kept per pull: { [pull key]: { ids, order: [{ id, why }] } }.
+function ranks() {
+  try { return JSON.parse(localStorage.getItem("rank") ?? "{}") ?? {}; } catch { return {}; }
+}
+
+// Asks Claude to order the unresolved threads when there are some it hasn't
+// placed yet (`again`: whatever it said before). One run at a time per panel.
+function rank(view, on, cx, again = false) {
+  const pull = view.detail, threads = pull?.threads.filter((th) => !th.resolved) ?? [];
+  if (!pull || pull.role !== "author" || threads.length < 2 || view.ranking) return;
+  const had = ranks()[on.key], known = new Set(had?.ids ?? []);
+  if (!again && threads.every((th) => known.has(th.id))) return;
+  view.ranking = on.key;
+  view.rankError = null;
+  cx.spawn(async (cx) => {
+    try {
+      const order = parseRank(await ask(view.argv, on.folder, rankPrompt(pull, threads)), threads);
+      if (!order) throw new Error("Claude's answer wasn't an order.");
+      localStorage.setItem("rank", JSON.stringify({ ...ranks(), [on.key]: { ids: threads.map((th) => th.id), order } }));
+    } catch (e) {
+      view.rankError = String(e?.message ?? e);
+    }
+    view.ranking = null;
+    cx.notify();
+  });
+}
+
+// `git push` of the checkout's branch, on the person's click.
+function push(view, on, cx) {
+  if (view.pushing) return;
+  view.pushing = true;
+  cx.notify();
+  cx.spawn(async (cx) => {
+    try {
+      const r = await exec("git", ["push"], { cwd: on.folder, timeout: 180000 });
+      if (r.code === 0) notify({ title: "Pushed", body: (r.stderr.trim().split("\n").at(-1) || "").slice(0, 200) });
+      else notify({ title: "Couldn't push", body: r.stderr.trim().split("\n").slice(-3).join("\n"), level: "warning" });
+    } catch (e) {
+      notify({ title: "Couldn't push", body: String(e?.message ?? e), level: "warning" });
+    }
+    view.pushing = false;
+    await scan(view, on);
+    cx.notify();
+  });
+}
+
 // `quiet`: a timed look, which keeps what shows until the answer is in.
 function load(view, on, cx, quiet = false, rendering = false) {
   if (view.detailLoading) return;
@@ -63,18 +140,13 @@ function load(view, on, cx, quiet = false, rendering = false) {
   cx.spawn(async (cx) => {
     try {
       const detail = await readPull(on.repo, on.number);
-      // The local commits that name a thread (see TRAILER): a thread answered here, pushed or not.
-      let commits = view.commits ?? {};
-      try {
-        const log = await exec("git", ["--no-optional-locks", "log", "-n", "300", `--format=%h%x09%(trailers:key=${TRAILER},valueonly,separator=%x20)`], { cwd: on.folder });
-        if (log.code === 0) commits = commitsOf(log.stdout);
-      } catch {}
-      if (view.detailKey === on.key) view.commits = commits;
-      if (view.detailKey === on.key) { view.detail = detail; view.detailError = null; }
+      await scan(view, on);
+      if (view.detailKey === on.key) { view.detail = detail; view.detailError = null; rank(view, on, cx); }
     } catch (e) {
       if (view.detailKey === on.key && !(quiet && view.detail)) view.detailError = String(e?.message ?? e);
     }
     view.detailLoading = false;
+    view.loadedAt = Date.now();
     cx.notify();
   });
 }
@@ -146,8 +218,14 @@ export function renderPanel(view, cx) {
         .child(div().truncate().child(p.title)).child(div().text_size(11).text_color(t.dim).child(`${p.repo}#${p.number}`)))));
   }
 
-  if (!checking() && on.key !== view.detailKey) load(view, on, cx, false, true);
+  // Coming back to a space asks again: what shows may be from before its last commits and pushes.
+  const returned = view.space !== space.id && on.key === view.detailKey && Date.now() - (view.loadedAt ?? 0) > 5000;
+  view.space = space.id;
+  if (!checking() && (on.key !== view.detailKey || returned)) load(view, on, cx, returned, true);
   const pr = view.detail;
+  // The commit dialog is another copy of this mod: it says so here, and the checkout is looked at again.
+  const committed = shared(COMMITTED)?.at;
+  if (!checking() && committed && committed !== view.committed) { view.committed = committed; cx.spawn(async (cx) => { if (await scan(view, on)) cx.notify(); }); }
   const several = (on.others ?? 0) > 0;
   const tools = h_flex().gap(2)
     .when(several, (el) => el.child(button("review-change", "layers", "Choose another pull request for this branch", () => {
@@ -214,18 +292,42 @@ export function renderPanel(view, cx) {
     failed ? (cx) => { readLog(view, c, cx); } : null);
   };
 
-  const thread = (th) => {
+  const tree = view.tree ?? { commits: {}, dirty: 0, unpushed: null, upstream: false };
+  const small = (id, label, tip, strong, action) => h_flex().id(id).h(22).px(7).flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
+    .bg(strong ? t.raised : t.background).border_1().border_color(t.border).text_color(strong ? t.foreground : t.muted)
+    .hover((s) => s.opacity(0.85).text_color(t.foreground)).tooltip(tip).on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(label);
+  // A thread being worked on: committed from here once the checkout holds its fix, then pushed.
+  const workButtons = (th, id, commit) => {
+    const pushed = commit && tree.unpushed && !tree.unpushed.includes(commit);
+    return h_flex().gap(4).flex_none()
+      .when(!commit, (el) => el.child(small(`${id}-commit`, "Commit fix", tree.dirty ? `Commit the checkout's ${tree.dirty} changed ${tree.dirty === 1 ? "file" : "files"} as this thread's fix, under your name` : "Nothing is uncommitted in the checkout yet", tree.dirty > 0, () => {
+        if (!tree.dirty) return notify({ title: "Nothing to commit", body: "The checkout has no uncommitted changes." });
+        openOverlay({ mod: "review", kind: "dialog", width: 640, height: 540, props: { commit: { folder: on.folder, argv: view.argv,
+          pull: { repo: pr.repo, number: pr.number, title: pr.title }, thread: { id: th.id, path: th.path, line: th.line, url: th.comments[0].url, comments: th.comments.map((c) => ({ author: c.author, body: c.body })) } } } });
+      })))
+      .when(Boolean(commit) && !pushed, (el) => el.child(small(`${id}-push`, view.pushing ? "Pushing…" : "Push fix", tree.upstream ? "git push: this branch's commits go to its upstream" : "git push (this branch has no upstream yet, so git will say what to do)", true, (cx) => push(view, on, cx))))
+      .when(!commit, (el) => el.child(small(`${id}-back`, "×", "Not working on this one: back to Unresolved", false, (cx) => {
+        const { [id]: _gone, ...rest } = sentItems();
+        localStorage.setItem("sent", JSON.stringify(rest));
+        cx.notify();
+      })));
+  };
+
+  const thread = (th, working = false) => {
     const id = `thread-${th.id}`, isOpen = open[id] ?? false, first = th.comments[0];
-    const done = view.commits?.[first.url], state = done ? `fixed in ${done}` : sent[id]?.mode === "discuss" ? "discussing" : sent[id] ? "fixing" : null;
+    const commit = tree.commits[first.url], pushed = commit && tree.unpushed && !tree.unpushed.includes(commit);
+    const state = !working ? null : commit ? `${pushed ? "pushed in" : "committed in"} ${commit}` : sent[id]?.mode === "discuss" ? "discussing" : "fixing";
     const where = `${th.path.split("/").at(-1)}${th.line ? `:${th.line}` : ""}`;
     return fold(id, isOpen, v_flex().flex_1().min_w(0).py(4)
       .child(h_flex().gap(6).items_center()
         .child(div().min_w(0).truncate().text_size(12).text_color(th.resolved ? t.muted : t.foreground).tooltip(th.path).child(where))
         .when(th.outdated, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("outdated")))
-        .when(Boolean(state), (el) => el.child(div().flex_none().text_size(10.5).text_color(done ? t.ansi2 : t.ansi3).tooltip(done ? "A local commit names this thread; push it and resolve the thread on GitHub" : "Sent to the session").child(state)))
+        .when(Boolean(state), (el) => el.child(div().flex_none().text_size(10.5).text_color(commit ? t.ansi2 : t.ansi3)
+          .tooltip(pushed ? "Pushed. It stays here until the thread is resolved on GitHub." : commit ? "Committed here, not pushed yet" : "With the space's session").child(state)))
         .child(div().flex_1())
         .when(th.comments.length > 1, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(th.comments.length))))
-        .when(mine && !th.resolved, (el) => el.child(fixButton(`fix-${id}`, { thread: th }))))
+        .when(mine && !th.resolved, (el) => el.child(working ? workButtons(th, id, commit) : fixButton(`fix-${id}`, { thread: th }))))
+      .when(Boolean(th.why) && !working, (el) => el.child(div().text_size(11).text_color(t.accent).truncate().tooltip(th.why).child(th.why)))
       .when(!isOpen, (el) => el.child(div().truncate().text_size(11.5).text_color(t.dim).child(`${first.author}: ${first.body.replace(/\s+/g, " ").slice(0, 200)}`))),
     () => v_flex().pl(26).pr(10).pb(8).gap(8).when(Boolean(th.hunk), (el) => el.child(hunkView(th, id))).children(th.comments.map((c, i) => v_flex().gap(2)
       .child(h_flex().gap(6).text_size(11).child(div().font_medium().text_color(t.foreground).child(c.author)).child(div().text_color(t.dim).child(ago(c.at))))
@@ -233,13 +335,24 @@ export function renderPanel(view, cx) {
   };
 
   const failing = pr.checks.filter((c) => c.state === "failure").length, running = pr.checks.filter((c) => c.state === "pending").length;
-  const unresolved = pr.threads.filter((th) => !th.resolved), resolved = pr.threads.filter((th) => th.resolved);
+  const open_ = pr.threads.filter((th) => !th.resolved), resolved = pr.threads.filter((th) => th.resolved);
+  // Working on: the unresolved threads put before the session, and the ones a commit here names.
+  const isWork = (th) => mine && Boolean(sent[`thread-${th.id}`] || tree.commits[th.comments[0].url]);
+  const working = open_.filter(isWork), had = ranks()[on.key];
+  const unresolved = orderThreads(open_.filter((th) => !isWork(th)), had?.order);
+  const link = (id, text, action) => div().id(id).flex_none().text_color(t.accent).cursor_pointer().on_click((_e, cx) => action(cx)).child(text);
+  const order = !mine || open_.length < 2 ? null : h_flex().px(8).pb(3).gap(6).items_center().text_size(11).text_color(t.dim)
+    .when(view.ranking === on.key, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(11).spin(900)).child(div().child("Claude is working out which to take first…")))
+    .when(view.ranking !== on.key && Boolean(view.rankError), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.blocked).tooltip(view.rankError).child(`Couldn't order them: ${view.rankError}`)).child(link("rank-again", "Try again", (cx) => rank(view, on, cx, true))))
+    .when(view.ranking !== on.key && !view.rankError && Boolean(had), (el) => el.child(div().flex_1().min_w(0).truncate().child("In the order Claude would take them")).child(link("rank-again", "Reorder", (cx) => rank(view, on, cx, true))))
+    .when(view.ranking !== on.key && !view.rankError && !had, (el) => el.child(link("rank-again", "Ask Claude which to take first", (cx) => rank(view, on, cx, true))));
   const body = v_flex().id("review-body").flex_1().min_h(0).px(6).pb(10).gap(2).overflow_y_scrollbar()
+    .when(working.length > 0, (el) => el.child(section(`working-${pr.number}`, "Working on", working.length, t.ansi3, true, () => working.map((th) => thread(th, true)))))
     .child(section(`checks-${pr.number}`, "Checks", failing ? `${failing} failing` : running ? `${running} running` : pr.checks.length ? "passing" : "none",
       failing ? t.blocked : running ? t.ansi3 : null, failing > 0, () => (pr.checks.length ? pr.checks.map(check) : [note("No checks reported for the last commit.")])))
     .child(section(`unresolved-${pr.number}`, "Unresolved", unresolved.length, unresolved.length ? t.blocked : null, true,
-      () => (unresolved.length ? unresolved.map(thread) : [note("No unresolved review threads.")])))
-    .when(resolved.length > 0, (el) => el.child(section(`resolved-${pr.number}`, "Resolved", resolved.length, null, false, () => resolved.map(thread))))
+      () => (unresolved.length ? [order, ...unresolved.map((th) => thread(th))].filter(Boolean) : [note(working.length ? "The rest are being worked on." : "No unresolved review threads.")])))
+    .when(resolved.length > 0, (el) => el.child(section(`resolved-${pr.number}`, "Resolved", resolved.length, null, false, () => resolved.map((th) => thread(th)))))
     .when(pr.reviews.length > 0, (el) => el.child(section(`reviews-${pr.number}`, "Reviews", pr.reviews.length, null, false, () => pr.reviews.map((r, i) => v_flex().px(8).py(5).gap(2)
       .child(h_flex().gap(6).text_size(11)
         .child(div().font_medium().text_color(t.foreground).child(r.author))

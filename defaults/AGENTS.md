@@ -278,11 +278,22 @@ thread has two buttons, which send it (file, line, diff, comments, log) to
 the space's Claude Code session (`hc send`; with no agent in the space a
 new session starts on it). Discuss asks the session to place it in the
 pull's other changes and the codebase, explain it and propose, changing
-nothing until told; Auto-fix asks it to resolve it alone. Both forbid
-pushing and replying on GitHub, and ask that a thread's fix be one commit
-whose message ends with `Review-Thread: <the comment's address>`: a
-thread with such a commit in the checkout shows `fixed in <commit>`, and
-one sent shows `discussing` or `fixing`. A branch that is the head of several pulls asks which one first;
+nothing until told; Auto-fix asks it to resolve it alone. Both tell it not
+to commit, push or reply on GitHub. A thread sent either way moves to
+Working on, at the top (its × puts it back). There, Commit fix opens a
+dialog listing the checkout's uncommitted files with a message Claude
+drafts and the person edits; accepting runs `git add -A` and a plain
+`git commit` (the person's own name, no co-author), the message ending
+with `Review-Thread: <the comment's address>`. A thread such a commit
+names shows `committed in <commit>` and Push fix (`git push`), then
+`pushed in <commit>` until it is resolved on GitHub. The checkout is
+looked at every few seconds while the panel shows, and GitHub is asked
+again when the panel or the space comes back into view. When a pull of
+the person's has two or more unresolved threads, Claude orders them by
+which is most convenient to take first, with a short reason under each
+(Reorder asks again; it is asked anew only when a thread it hasn't placed
+appears). Ordering and drafting run `claude -p` in the checkout with a
+small model, read-only tools and no saved session. A branch that is the head of several pulls asks which one first;
 the layers button asks again. The spaces are matched to pulls by the list
 in the Projects column, so that column must have been shown once.
 

@@ -3,6 +3,7 @@
 // Props: { view: "pulls" } lists the person's open pull requests (theirs, and
 // the ones they review) and says which one each open space is on.
 // { view: "panel" } is the shown space's pull request beside its panes (panel.js).
+// { commit: { … } } is the dialog that commits a review thread's fix (commit.js).
 // { token: { owners, space } } is the dialog that takes a token: for one of
 // those owners (the shown space's, first by default) or for the rest.
 import { View, div, svg } from "gpui-kit";
@@ -10,6 +11,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spaces, panes, exec, theme, run, props, shared, setShared, window, checking, openOverlay, closeOverlay, notify } from "herdr";
 import { lists, saveToken } from "./github.js";
 import { initPanel, renderPanel } from "./panel.js";
+import { initCommit, renderCommit } from "./commit.js";
 import { expiring, ownersOf, pickPull, pullKey, pullsFor, remotesOf } from "./shape.js";
 
 // Which pull each open space is on, for every mod: { [space id]: { key, repo, number, role, ci, unresolved, folder, others, pending } },
@@ -43,6 +45,7 @@ const expiryText = (token) => `The GitHub token for ${token.owner === "*" ? "eve
 export default class Review extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
+    if (props()?.commit) return initCommit(this, cx);
     const dialog = props()?.token;
     if (dialog) {
       this.owner = dialog.owners[0] ?? "*";
@@ -226,6 +229,7 @@ export default class Review extends View {
 
   render(cx) {
     if (props()?.token) return this.dialog();
+    if (props()?.commit) return renderCommit(this);
     if (props()?.view === "panel") return renderPanel(this, cx);
     const t = theme(), saved = shared(TOKEN);
     if (!checking() && saved?.at && saved.at !== this.saved) { this.saved = saved.at; this.refresh(cx, true); }

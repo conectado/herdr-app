@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
+import { commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
 
 const node = (over: Record<string, unknown> = {}) => ({
   number: 7, title: "Fix it", url: "https://github.com/Acme/app/pull/7", isDraft: false, updatedAt: "2026-12-01T10:00:00Z",
@@ -131,12 +131,12 @@ test("a pull in full has its checks failing first, threads unresolved first and 
   expect(fix).toContain("b.rs:9 (the code has changed since the comment)");
   expect(fix).toContain("ghost: why?\n\ngabi: because");
   expect(fix).toContain("-x\n+y");
-  expect(fix).toContain("Never push");
+  expect(fix).toContain("never push");
   expect(fix).toContain("Resolve it now, by yourself");
   const talk = fixPrompt(detail, { thread: detail.threads[0] }, "discuss");
   expect(talk).toContain("Do not change anything yet");
   expect(talk).toContain("git diff origin/main...HEAD");
-  expect(talk).not.toContain("Review-Thread"); // this thread's comment has no address
+  expect(talk).toContain("Do not commit and never push");
   expect(fixPrompt(detail, { check: detail.checks[1] })).toContain('The check "test" is failing (u2).\n\n2 failed\n\nboom');
   expect(checksOfRuns([{ workflow_id: 1, name: "CI", created_at: "a", status: "completed", conclusion: "failure", html_url: "h" }, { workflow_id: 1, name: "CI", created_at: "b", status: "completed", conclusion: "success", html_url: "h2" },
     { workflow_id: 2, name: "Docs", created_at: "a", status: "queued", conclusion: null }]).map((c) => [c.name, c.state, c.url])).toEqual([["Docs", "pending", undefined ?? null], ["CI", "success", "h2"]]);
@@ -172,6 +172,23 @@ test("a review bot's comment reads as on GitHub, and its agent instructions go o
   const thread = { path: "a.rs", line: 3, outdated: false, hunk: "", comments: [{ author: "bot", body: "short", prompt: "short\n\n**Prompt to fix issue**\n\nVerify.", url: "https://github.com/a/b/pull/1#discussion_r9" }] };
   const sent = fixPrompt({ repo: "a/b", number: 1, title: "T", head: "h", base: "main" }, { thread });
   expect(sent).toContain("Verify.");
-  expect(sent).toContain("`Review-Thread: https://github.com/a/b/pull/1#discussion_r9`");
   expect(commitsOf("abc1234\thttps://github.com/a/b/pull/1#discussion_r9 https://x/2\ndef5678\t\n0123abc\thttps://x/2\n")).toEqual({ "https://github.com/a/b/pull/1#discussion_r9": "abc1234", "https://x/2": "abc1234" });
+});
+
+test("threads are ordered by Claude's answer, and a commit names its thread", () => {
+  const threads = [{ id: "A", path: "a.rs", line: 1, outdated: false, comments: [{ author: "ana", body: "rename this" }] },
+    { id: "B", path: "b.rs", line: null, outdated: true, comments: [{ author: "bo", body: "x".repeat(2000) }] }, { id: "C", path: "c.rs", line: 3, outdated: false, comments: [{ author: "ana", body: "typo" }] }];
+  const prompt = rankPrompt({ repo: "a/b", number: 1, title: "T", head: "h", base: "main" }, threads);
+  expect(prompt).toContain("### 2. b.rs (outdated)");
+  expect(prompt).toContain("git diff origin/main...HEAD");
+  expect(prompt.length).toBeLessThan(3200);
+  const rank = parseRank('Here you go:\n```json\n[{"n": 3, "why": "quick"}, {"n": 1, "why": "others depend on the name"}, {"n": 9, "why": "?"}, {"n": 3, "why": "again"}]\n```', threads)!;
+  expect(rank).toEqual([{ id: "C", why: "quick" }, { id: "A", why: "others depend on the name" }]);
+  expect(parseRank("no json", threads)).toBeNull();
+  expect(parseRank("[]", threads)).toBeNull();
+  expect(orderThreads(threads, rank).map((t) => [t.id, t.why, t.ranked])).toEqual([["C", "quick", true], ["A", "others depend on the name", true], ["B", "", false]]);
+  expect(orderThreads(threads, null).map((t) => t.id)).toEqual(["A", "B", "C"]);
+  expect(commitMessage("fix: the range\n\nReview-Thread: old\n", "https://x/1")).toBe("fix: the range\n\nReview-Thread: https://x/1");
+  expect(commitMessage("  ", "https://x/1")).toBe("");
+  expect(commitMessage("fix", null)).toBe("fix");
 });
