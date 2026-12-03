@@ -248,7 +248,11 @@ A fine-grained token reads one owner, so each is kept for an owner: by
 default the owner of the shown space's `origin`, or its other remotes', or
 everything else. They are saved in `github-tokens.json` in this folder;
 without one the list offers the dialog. Every token is asked and the answers
-merged. Agents get no token from Herdr. It asks
+merged. A fine-grained token may not read check runs, so where GitHub gives
+no rollup the dot comes from the head commit's Actions runs and commit
+statuses (checks other apps report are not seen). A token that expires
+within three days is said in the list and in a toast once a day (GitHub
+names the date in a response header). Agents get no token from Herdr. It asks
 again every five minutes and with the button beside the heading. A space is
 on a pull request when its checkout's branch is the pull's head in one of
 its GitHub remotes; its row in the projects list then shows `#N`, red when
@@ -1556,7 +1560,8 @@ All of it is in `herdr.d.ts`. In short:
   mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`).
 
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
-Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`,
+Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`
+(the response has `status`, `ok`, `url`, `headers` with lower-case names, `text()`, `json()`),
 `import * as fs from "fs/promises"` (read in home, write under `~/.config/herdr-app`).
 
 ## herdr-core (`hc`)

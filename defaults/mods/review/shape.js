@@ -40,6 +40,7 @@ export function shapePull(node, login) {
     headRepo: node.headRepository?.nameWithOwner ?? null,
     author,
     role: author && login && author.toLowerCase() === login.toLowerCase() ? "author" : "reviewer",
+    sha: node.headRefOid ?? null,
     ci: CI[node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state] ?? null,
     unresolved: threads.filter((t) => t && !t.isResolved).length,
   };
@@ -110,4 +111,37 @@ export function mergeLists(all) {
     out[part].sort(newest);
   }
   return out;
+}
+
+// A commit's checks in one word from what a fine-grained token may read
+// (it may not read check runs, so GitHub's own rollup stays empty in private
+// repos): its Actions workflow runs, the latest of each workflow, and its
+// combined commit status. null without any.
+export function ciOf(runs, status) {
+  const latest = new Map();
+  for (const run of runs ?? []) {
+    const had = latest.get(run.workflow_id);
+    if (!had || String(run.created_at) > String(had.created_at)) latest.set(run.workflow_id, run);
+  }
+  const states = [...latest.values()].map((run) => (run.status !== "completed" || run.conclusion === "action_required" ? "pending"
+    : ["success", "skipped", "neutral"].includes(run.conclusion) ? "success" : "failure"));
+  if (status?.total_count > 0) states.push({ success: "success", pending: "pending" }[status.state] ?? "failure");
+  return states.includes("failure") ? "failure" : states.includes("pending") ? "pending" : states.length ? "success" : null;
+}
+
+// When a token stops working, in ms, from GitHub's
+// `github-authentication-token-expiration` header ("2026-12-31 23:59:59 UTC",
+// or with an offset: "2026-12-31 23:59:59 -0500"). null for one that never does.
+export function expiryOf(header) {
+  const m = /^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d:\d\d) ?(UTC|Z|[+-]\d\d:?\d\d)?$/.exec((header ?? "").trim());
+  if (!m) return null;
+  const zone = !m[3] || m[3] === "UTC" || m[3] === "Z" ? "Z" : m[3].replace(/^([+-]\d\d):?(\d\d)$/, "$1:$2");
+  const at = Date.parse(`${m[1]}T${m[2]}${zone}`);
+  return Number.isNaN(at) ? null : at;
+}
+
+// The tokens to warn about: the ones that stop working within `days`, soonest first.
+export function expiring(tokens, now, days = 3) {
+  return tokens.filter((t) => t.expires && t.expires - now <= days * 86400000).sort((a, b) => a.expires - b.expires)
+    .map((t) => ({ owner: t.owner, expires: t.expires, days: Math.max(0, Math.ceil((t.expires - now) / 86400000)) }));
 }

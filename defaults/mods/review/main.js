@@ -6,9 +6,9 @@
 // those owners (the shown space's, first by default) or for the rest.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { spaces, panes, exec, theme, run, props, shared, setShared, window, checking, openOverlay, closeOverlay } from "herdr";
+import { spaces, panes, exec, theme, run, props, shared, setShared, window, checking, openOverlay, closeOverlay, notify } from "herdr";
 import { lists, saveToken } from "./github.js";
-import { ownersOf, pickPull, pullKey, pullsFor, remotesOf } from "./shape.js";
+import { expiring, ownersOf, pickPull, pullKey, pullsFor, remotesOf } from "./shape.js";
 
 // Which pull each open space is on, for every mod: { [space id]: { key, repo, number, role, ci, unresolved, pending } }.
 const SPACES = "review.spaces";
@@ -32,6 +32,8 @@ async function checkout(folder) {
   const [remotes, branch] = await Promise.all([git(["remote", "-v"]), git(["branch", "--show-current"])]);
   return remotes.code === 0 && branch.code === 0 ? { remotes: remotesOf(remotes.stdout), branch: branch.stdout.trim() } : null;
 }
+
+const expiryText = (token) => `The GitHub token for ${token.owner === "*" ? "everything else" : token.owner} ${token.days <= 0 ? "expires today" : token.days === 1 ? "expires tomorrow" : `expires in ${token.days} days`}`;
 
 export default class Review extends View {
   init(_props, cx) {
@@ -66,6 +68,7 @@ export default class Review extends View {
     cx.spawn(async (cx) => {
       try {
         this.pulls = await lists();
+        this.warn();
         this.error = null;
       } catch (e) {
         this.error = { message: String(e?.message ?? e), setup: Boolean(e?.setup) };
@@ -74,6 +77,19 @@ export default class Review extends View {
       this.matched = null; // the spaces are matched again against the new lists
       cx.notify();
     });
+  }
+
+  // A toast for each token about to stop working, once a day; the list says it all along.
+  warn() {
+    const today = new Date().toDateString();
+    let said = {};
+    try { said = JSON.parse(localStorage.getItem("expiry.said") ?? "{}"); } catch {}
+    for (const token of expiring(this.pulls.tokens ?? [], Date.now())) {
+      if (said[token.owner] === today) continue;
+      said[token.owner] = today;
+      notify({ title: expiryText(token), body: "Make a new one on GitHub and add it with the + beside Pull requests.", level: "warning" });
+    }
+    localStorage.setItem("expiry.said", JSON.stringify(said));
   }
 
   // Each open space's checkout (its remotes and branch, asked of git when the
@@ -157,7 +173,7 @@ export default class Review extends View {
       .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child("GitHub token"))
         .child(div().text_size(11).text_color(t.dim).child("Esc")))
       .child(step("Herdr reads pull requests with a token of yours. Make it read-only: GitHub › Settings › Developer settings › Fine-grained tokens › Generate new token."))
-      .child(step("Resource owner: who owns the repositories (a token reads one owner). Permissions, all Read-only: Pull requests, Contents, Checks, Commit statuses, Actions, Metadata."))
+      .child(step("Resource owner: who owns the repositories (a token reads one owner). Repository permissions, all Read-only: Pull requests, Contents, Commit statuses, Actions (Metadata comes with them)."))
       .child(Input.new(this.input).h(36).flex_none().px(10).rounded(9).border_1().border_color(t.accent).bg(t.background).text_size(12.8).text_color(t.foreground))
       .child(div().pt(4).text_size(11.5).text_color(t.dim).child(owners.length ? `Use it for${space ? ` (${space} is on ${owners.join(", ")})` : ""}:` : "Use it for:"))
       .child(v_flex().id("token-owners").flex_1().min_h(0).overflow_y_scrollbar()
@@ -216,6 +232,8 @@ export default class Review extends View {
     const body = this.error ? this.setup(t)
       : v_flex().id("pulls-list").flex_1().min_h(0).px(6).pb(6).gap(1).overflow_y_scrollbar()
         .children((this.pulls.problems ?? []).map((text) => div().flex_none().px(10).pt(6).text_size(11.5).text_color(t.blocked).child(text)))
+        .children(expiring(this.pulls.tokens ?? [], Date.now()).map((token) => div().id(`pulls-expiring-${token.owner}`).flex_none().mx(4).mt(6).px(8).py(5).rounded(7).cursor_pointer()
+          .text_size(11.5).text_color(t.ansi3).hover((s) => s.bg(t.hover)).tooltip("Add its replacement").on_click((_e, cx) => this.addToken(cx)).child(`${expiryText(token)}.`)))
         .child(section("Mine")).children(this.pulls.mine.map((p) => this.row(p, t)))
         .when(!this.pulls.mine.length, (el) => el.child(none(this.loading ? "Asking GitHub…" : "No open pull requests of yours.")))
         .child(section("Reviewing")).children(this.pulls.reviewing.map((p) => this.row(p, t)))

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
+import { ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
 
 const node = (over: Record<string, unknown> = {}) => ({
   number: 7, title: "Fix it", url: "https://github.com/Acme/app/pull/7", isDraft: false, updatedAt: "2026-12-01T10:00:00Z",
@@ -75,4 +75,28 @@ test("several tokens' lists merge with each pull once", () => {
   expect(all.login).toBe("gabi");
   expect(all.mine.map((p) => p.number)).toEqual([9, 7]);
   expect(all.reviewing.map((p) => p.number)).toEqual([3]);
+});
+
+test("checks are read from workflow runs and commit statuses when the rollup is empty", () => {
+  const run = (workflow_id: number, conclusion: string | null, created_at = "2026-12-01T10:00:00Z", status = "completed") => ({ workflow_id, conclusion, created_at, status });
+  expect(ciOf([], { state: "pending", total_count: 0 })).toBeNull();
+  expect(ciOf(undefined, null)).toBeNull();
+  expect(ciOf([run(1, "success"), run(2, "skipped")], { state: "pending", total_count: 0 })).toBe("success");
+  expect(ciOf([run(1, "success"), run(2, "failure")], null)).toBe("failure");
+  expect(ciOf([run(1, "failure"), run(1, "success", "2026-12-01T11:00:00Z")], null)).toBe("success"); // a rerun that passed
+  expect(ciOf([run(1, "success"), run(2, null, "2026-12-01T10:00:00Z", "in_progress")], null)).toBe("pending");
+  expect(ciOf([run(1, "success")], { state: "failure", total_count: 2 })).toBe("failure");
+  expect(ciOf([], { state: "success", total_count: 1 })).toBe("success");
+  expect(shapePull(node({ headRefOid: "abc" }), "gabi")!.sha).toBe("abc");
+});
+
+test("a token's expiry is read from GitHub's header and warned about three days ahead", () => {
+  expect(expiryOf("2026-12-31 23:59:59 UTC")).toBe(Date.UTC(2026, 11, 31, 23, 59, 59));
+  expect(expiryOf("2026-12-31 19:00:00 -0500")).toBe(Date.UTC(2027, 0, 1, 0, 0, 0));
+  expect(expiryOf(undefined)).toBeNull();
+  expect(expiryOf("never")).toBeNull();
+  const now = Date.UTC(2026, 11, 1), day = 86400000;
+  const tokens = [{ owner: "far", expires: now + 10 * day }, { owner: "soon", expires: now + 2.5 * day }, { owner: "edge", expires: now + 3 * day },
+    { owner: "gone", expires: now - day }, { owner: "forever", expires: null }];
+  expect(expiring(tokens, now)).toEqual([{ owner: "gone", expires: now - day, days: 0 }, { owner: "soon", expires: now + 2.5 * day, days: 3 }, { owner: "edge", expires: now + 3 * day, days: 3 }]);
 });

@@ -96,7 +96,7 @@ export default class Probe extends View {
       const response = await fetch("__URL__");
       const json = response.json();
       const value = await json;
-      this.state = `${json instanceof Promise}|${value.answer}`;
+      this.state = `${json instanceof Promise}|${value.answer}|${response.headers["x-rate-left"]}`;
       cx.notify();
     });
   }
@@ -199,7 +199,7 @@ fn fetch_json_returns_a_promise(cx: &mut TestAppContext) {
         let _ = read_request_without_body(&mut stream);
         stream
             .write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"answer\":42}",
+                b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\nX-Rate-Left: 7\r\nConnection: close\r\n\r\n{\"answer\":42}",
             )
             .expect("HTTP response");
     });
@@ -209,7 +209,7 @@ fn fetch_json_returns_a_promise(cx: &mut TestAppContext) {
     context.run_until_parked();
     draw(&mut context, &view);
     let rendered = snapshot(&mut context, &view);
-    assert!(rendered.contains("true|42"), "{rendered}");
+    assert!(rendered.contains("true|42|7"), "{rendered}");
     server.join().expect("HTTP server");
 }
 

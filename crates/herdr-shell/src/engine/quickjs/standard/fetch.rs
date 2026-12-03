@@ -264,6 +264,12 @@ fn request(
 
         let status = response.status().as_u16();
         let final_url = response.url().to_string();
+        // Text headers only, names lower case; a repeated name keeps its last value.
+        let response_headers = response
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned())))
+            .collect::<Vec<_>>();
         let mut bytes = Vec::new();
         response
             .take(MAX_BODY_BYTES + 1)
@@ -277,6 +283,7 @@ fn request(
         return Ok(FetchResponse {
             status,
             url: final_url,
+            headers: response_headers,
             body: String::from_utf8_lossy(&bytes).into_owned(),
         });
     }
@@ -616,6 +623,7 @@ mod tests {
 }
 
 struct FetchResponse {
+    headers: Vec<(String, String)>,
     status: u16,
     url: String,
     body: String,
@@ -627,6 +635,11 @@ impl<'js> IntoJs<'js> for FetchResponse {
         response.set("status", self.status)?;
         response.set("ok", (200..300).contains(&self.status))?;
         response.set("url", self.url)?;
+        let headers = Object::new(ctx.clone())?;
+        for (name, value) in self.headers {
+            headers.set(name, value)?;
+        }
+        response.set("headers", headers)?;
         let text = self.body;
         let text_method = text.clone();
         response.set(

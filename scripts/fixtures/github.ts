@@ -9,6 +9,9 @@
 // The person is `gabi`. Pulls: acme/alpha #7 (theirs: failing checks, two
 // unresolved threads, head `fix-it`), #8 (theirs, same head: a checkout on
 // `fix-it` has two), acme/beta #3 (to review, head `feature`).
+// #7's rollup is empty, as a fine-grained token gets it for a private repo:
+// its checks come from its Actions runs (one failed) and commit status.
+// The token expires in two days (the expiration header says so).
 // A token other than `test-token` is refused, as a wrong one is.
 
 const port = Number(process.argv[2] ?? 8791);
@@ -24,7 +27,7 @@ const mine = [
     number: 7, title: "Fix the frobnicator's off-by-one", url: "https://github.com/acme/alpha/pull/7", headRefName: "fix-it",
     reviewDecision: "CHANGES_REQUESTED", updatedAt: "2026-12-02T09:00:00Z",
     repository: { nameWithOwner: "acme/alpha" }, headRepository: { nameWithOwner: "acme/alpha" },
-    commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] },
+    headRefOid: "abc123", commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
     reviewThreads: { nodes: [{ isResolved: false }, { isResolved: false }, { isResolved: true }] },
   }),
   pull({
@@ -40,6 +43,9 @@ const reviewing = [
   }),
 ];
 
+const expires = new Date(Date.now() + 2 * 86400000).toISOString().replace("T", " ").replace(/\..*/, " UTC");
+const answer = (body: unknown, init: ResponseInit = {}) => Response.json(body, { ...init, headers: { "github-authentication-token-expiration": expires } });
+
 Bun.serve({
   port,
   hostname: "127.0.0.1",
@@ -48,9 +54,13 @@ Bun.serve({
     if (request.headers.get("authorization") !== "Bearer test-token") return Response.json({ message: "Bad credentials" }, { status: 401 });
     if (request.method === "POST" && url.pathname === "/graphql") {
       const { query } = (await request.json()) as { query: string };
-      if (query.includes("search(")) return Response.json({ data: { viewer: { login: "gabi" }, mine: { nodes: mine }, requested: { nodes: reviewing }, reviewed: { nodes: [] } } });
+      if (query.includes("search(")) return answer({ data: { viewer: { login: "gabi" }, mine: { nodes: mine }, requested: { nodes: reviewing }, reviewed: { nodes: [] } } });
       return Response.json({ errors: [{ message: "The fixture doesn't know this query." }] });
     }
+    if (url.pathname === "/repos/acme/alpha/actions/runs" && url.searchParams.get("head_sha") === "abc123") {
+      return answer({ workflow_runs: [{ workflow_id: 1, created_at: "2026-12-01T10:00:00Z", status: "completed", conclusion: "success" }, { workflow_id: 2, created_at: "2026-12-01T10:00:00Z", status: "completed", conclusion: "failure" }] });
+    }
+    if (url.pathname === "/repos/acme/alpha/commits/abc123/status") return answer({ state: "pending", total_count: 0, statuses: [] });
     return Response.json({ message: "Not Found" }, { status: 404 });
   },
 });
