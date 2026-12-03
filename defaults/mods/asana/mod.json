@@ -1,0 +1,1 @@
+{ "place": "none", "title": "Tasks", "palette": [{ "title": "Toggle tasks", "command": "layout.toggle", "args": { "id": "tasks" }, "words": "asana sprint board" }] }

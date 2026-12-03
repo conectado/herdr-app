@@ -219,8 +219,12 @@ export default class Tabs extends View {
     const projectsLabel = panelLabels && tabRoom >= 110 + panelRoom + 90;
     const projectsWidth = !projects ? 0 : projectsLabel ? 90 : tabRoom >= 110 + panelRoom + 32 ? 32 : 0;
     // The console button: only with a tab to put one in, and after everything else has its room.
-    const consoleWidth = selected && tabRoom >= 110 + panelRoom + projectsWidth + 32 ? 32 : 0;
-    const tabWidth = tabRoom - panelRoom - projectsWidth - consoleWidth;
+    // Tasks is a column of its own too, after Projects.
+    const tasks = findNode(root, "tasks");
+    const tasksLabel = projectsLabel && tabRoom >= 110 + panelRoom + projectsWidth + 74;
+    const tasksWidth = !tasks ? 0 : tasksLabel ? 74 : tabRoom >= 110 + panelRoom + projectsWidth + 32 ? 32 : 0;
+    const consoleWidth = selected && tabRoom >= 110 + panelRoom + projectsWidth + tasksWidth + 32 ? 32 : 0;
+    const tabWidth = tabRoom - panelRoom - projectsWidth - tasksWidth - consoleWidth;
     const narrowTab = tabWidth < 145;
 
     const stop = (_e, cx) => cx.stop_propagation();
@@ -320,6 +324,11 @@ export default class Tabs extends View {
           .text_size(12.5).when(!projects.hidden, el => el.bg(t.selected)).text_color(projects.hidden ? t.muted : t.foreground)
           .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
           .on_click(() => run("layout.toggle", { id: "projects" })).child(svg("mods/workspace-chrome/layers.svg").size(14)).when(projectsLabel, el => el.child("Projects"))))
+        .when(tasksWidth > 0, el => el.child(h_flex().id("toggle-tasks").h(28).px(9).gap(6).flex_none().items_center().rounded(7)
+          .accessibility_label("Tasks").when(!tasksLabel, el => el.tooltip("Tasks"))
+          .text_size(12.5).when(!tasks.hidden, el => el.bg(t.selected)).text_color(tasks.hidden ? t.muted : t.foreground)
+          .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
+          .on_click(() => run("layout.toggle", { id: "tasks" })).child(svg("mods/asana/asana.svg").size(14)).when(tasksLabel, el => el.child("Tasks"))))
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
         .when(reviewWidth > 0, el => el.child(panelButton("review", "Review", "mods/review/review.svg", reviewLabel)))

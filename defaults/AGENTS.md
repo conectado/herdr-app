@@ -87,6 +87,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
 | `github-tokens.json` | the person's read-only GitHub tokens, `{ "owner": "token" }` (`"*"` for the rest), for the pull request lists | read when GitHub is asked; written by the token dialog, for the person only (0600) |
 | `github-token` | an older single token (counts as `"*"`); a second line names another API address | read when GitHub is asked; never written by Herdr |
+| `asana-token` | the person's Asana personal access token, for the Tasks column; a second line names another API address | read when Asana is asked; written by the token dialog, for the person only (0600) |
 | `icons/` | the shipped program icons | written by Herdr (put your own elsewhere) |
 | `frame/` | the app's own screens (welcome, ...) | rewritten by Herdr on every start: don't edit, it won't stick |
 | `view.json` | this screen's selected space/tab/pane, zoom, settled tabs, recent spaces and seen attention | written by Herdr |
@@ -309,6 +310,24 @@ appears). Ordering and drafting run `claude -p` in the checkout with a
 small model, read-only tools and no saved session. A branch that is the head of several pulls asks which one first;
 the layers button asks again. The spaces are matched to pulls by the list
 in the Projects column, so that column must have been shown once.
+
+The Tasks button in the tab bar (or Toggle tasks in the palette,
+`layout.toggle {id: "tasks"}`) shows a column of the person's Asana tasks
+(the `asana` mod): the tasks assigned to them on the boards they follow,
+grouped by board, each with its story points, priority, status and due
+date, and the board's count and points. Its layers button switches between
+the current sprint and all of theirs. Herdr asks Asana itself with a
+personal access token pasted into the column's Add token dialog and kept
+in `asana-token` in this folder; Asana has no read-only or per-board
+tokens, so it can do whatever the person can, and agents are never given
+it. The gear opens Boards: tick the boards (Asana projects) to follow, and
+for each say which projects under the Projects column's root it belongs
+to, what its current sprint is (the whole board, one of its sections, or a
+value of one of its choice fields), and which fields are the story points
+(a number field), the priority and the status (choice fields; status can
+be the board's sections instead). Herdr guesses the fields by name. This
+is kept in shared `"asana.boards"`, and who the token is in `"asana.me"`.
+It asks again every five minutes while the column shows.
 
 A new tab running Claude Code gets a console: a shell in a narrow pane to
 its right (about a third of the tab, at least 320 px), named Console, with

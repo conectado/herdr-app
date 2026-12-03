@@ -338,6 +338,19 @@
       ]
     },
     {
+      "id": "tasks",
+      "type": "block",
+      "hidden": true,
+      "size": {
+        "px": 300
+      },
+      "min": 200,
+      "max": 520,
+      "content": {
+        "mod": "asana"
+      }
+    },
+    {
       "id": "work",
       "type": "column",
       "resizable": false,
