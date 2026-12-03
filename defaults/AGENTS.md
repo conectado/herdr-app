@@ -300,7 +300,10 @@ names shows `committed in <commit>` and Push fix (`git push`, or
 commit counts as pushed when any remote has it, which holds after a rebase
 and a forced push. Respond (on a fixed thread, and inside any open
 unresolved one) opens a dialog with a reply Claude drafts and the person
-edits; Send posts it on the thread as the person. That is the only thing
+edits (a thread that was sent to the space's session is drafted by that
+session, from what it knows, through a `/btw` side question typed into its
+terminal and read off its screen; otherwise, or when the session can't
+take it, by a separate read-only run); Send posts it on the thread as the person. That is the only thing
 Herdr writes to GitHub, and it needs a token with Pull requests: Read and
 write; a read-only token is refused with a message saying so. The checkout is
 looked at every few seconds while the panel shows, and GitHub is asked

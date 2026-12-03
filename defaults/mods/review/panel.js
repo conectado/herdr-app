@@ -325,6 +325,8 @@ export function renderPanel(view, cx) {
   // Respond drafts a reply with Claude and posts what the person makes of it: the one thing here that writes to GitHub.
   const respond = (th, id, commit) => small(`${id}-respond`, "Respond", "Reply on GitHub: Claude drafts it, you edit and send", Boolean(commit), () => openOverlay({ mod: "review", kind: "dialog", width: 640, height: 480,
     props: { respond: { folder: on.folder, argv: view.argv, commit: commit ?? null, pull: { repo: pr.repo, number: pr.number },
+      // The session it was sent to, when one is still there: it drafts from what it knows.
+      session: sent[`thread-${th.id}`] ? agents().find((a) => a.space === space.id && a.program?.key === "claude")?.address ?? null : null,
       thread: { id: th.id, path: th.path, line: th.line, comments: th.comments.map((c) => ({ author: c.author, body: c.body })) } } } }));
 
   // `at`: where the thread stands (see stageOf), which decides its section, its mark and its buttons.
