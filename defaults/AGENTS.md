@@ -344,8 +344,10 @@ implementing. The task is then tied to that project and branch (shared
 branch, and that space's row in Projects carries a task mark (the asana
 mod says which tasks each space is on in `"asana.spaces"`). Right-click a
 task for Start or Go to its space, Link to or Unlink from the shown
-space's branch, Bring to Claude here (the task sent to that space's
-session), a status to set, and Open in Asana. Herdr never writes to Asana
+space's branch, Link to a branch… (the checkouts and worktrees that exist
+of the board's repos: picking one ties the task to it and shows its space,
+opening one on that folder when none is), Bring to Claude here (the task
+sent to that space's session), a status to set, and Open in Asana. Herdr never writes to Asana
 on its own: a status chosen in the menu, and the move to in progress when
 a task is started, only join Waiting for your approval at the top of the
 column (`"asana.pending"`), with a toast; Approve change makes that one

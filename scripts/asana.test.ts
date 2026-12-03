@@ -25,6 +25,10 @@ test("a project's fields are shaped and the rows' fields guessed by name and kin
   expect(detectFields(fields)).toEqual({ points: "F1", priority: "F2", status: "F3" });
   expect(detectFields([{ gid: "N", name: "Budget", kind: "number", options: [] }, { gid: "E", name: "Team", kind: "enum", options: [] }])).toEqual({ points: null, priority: null, status: "sections" });
   expect(detectFields([{ gid: "N", name: "Estimate (days)", kind: "number", options: [] }]).points).toBe("N");
+  // Story points kept as a choice field, and a status field with a suffix.
+  expect(detectFields([{ gid: "P", name: "Story Points", kind: "enum", options: [] }, { gid: "S", name: "Status (PD)", kind: "enum", options: [] }])).toEqual({ points: "P", priority: null, status: "S" });
+  const chosen = shapeTask({ gid: "T8", custom_fields: [{ gid: "F1", name: "Story Points", resource_subtype: "enum", enum_value: { gid: "O3", name: "3" } }] })!;
+  expect(rowOf(chosen, { gid: "B", fields: { points: "F1", priority: null, status: null } }).points).toBe(3);
 });
 
 test("a task is shaped with its places and field values", () => {

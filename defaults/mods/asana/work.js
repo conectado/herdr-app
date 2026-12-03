@@ -2,7 +2,7 @@
 // branch, and the changes to Asana that wait for the person's approval.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { exec, home, appHome, run, theme, props, shared, setShared, readTextFile, knownAgents, openOverlay, closeOverlay, notify, checking } from "herdr";
+import { exec, home, appHome, run, theme, props, spaces, shared, setShared, readTextFile, knownAgents, openOverlay, closeOverlay, notify, checking } from "herdr";
 import { branchFor, changeText, startChoice, statusChoices, taskPrompt, toneOf } from "./shape.js";
 
 // Tasks tied to a branch: [{ task, board, project, branch }].
@@ -70,6 +70,7 @@ function menuItems() {
       : { label: "Start…", icon: "git-branch", action: () => openOverlay({ mod: "asana", kind: "dialog", width: 480, height: 380, props: { start: { task, board } } }) },
     ...(here ? [linked ? { label: `Unlink from ${here.branch}`, icon: "minus", action: () => setShared(LINKS, (shared(LINKS) ?? []).filter((l) => !(l.task === task.gid && l.project === here.project && l.branch === here.branch))) }
       : { label: `Link to ${here.branch}`, icon: "plus", action: () => link(task, board, here.project, here.branch) }] : []),
+    { label: "Link to a branch…", icon: "git-branch", action: () => openOverlay({ mod: "asana", kind: "dialog", width: 480, height: 400, props: { pick: { task, board } } }) },
     ...(here ? [{ label: "Bring to Claude here", icon: "terminal", action: () => setShared(DO, { kind: "bring", task: task.gid, board: board.gid, space: here.space, at: Date.now() }) }] : []),
     ...choices.map((choice, i) => ({ label: `Status: ${choice.name}`, tone: choice.color, separated: i === 0, action: () => queue(task, board, choice) })),
     ...(task.url ? [{ label: "Open in Asana", icon: "monitor", separated: true, action: () => setShared(DO, { kind: "open", url: task.url, at: Date.now() }) }] : []),
@@ -97,6 +98,71 @@ export function renderMenu(view) {
         .child(item.icon ? icon(item.icon, 13).text_color(t.muted) : div().size(7).mx(3).rounded(4).flex_none().bg(t[toneOf(item.tone)]))
         .child(div().flex_1().min_w(0).truncate().child(item.label)),
     ]));
+}
+
+// ---- the branch picker: props { pick: { task, board } }
+
+// The checkouts that exist of a board's repos: [{ project, branch, folder }], a
+// repo's own checkout first, then its worktrees. Of a folder of several repos,
+// the first repo's worktrees say where the others are (one folder up).
+async function checkouts(root, board) {
+  const found = [];
+  for (const project of board.repos) {
+    const path = `${root}/${project}`;
+    const own = (await exec("test", ["-e", `${path}/.git`])).code === 0;
+    const sub = own ? "" : (await exec("sh", ["-c", 'for d in "$1"/*/; do [ -e "$d.git" ] && basename "$d" && break; done; true', "repos", path])).stdout.trim();
+    if (!own && !sub) continue;
+    const listed = await exec("git", ["--no-optional-locks", "worktree", "list", "--porcelain"], { cwd: sub ? `${path}/${sub}` : path });
+    if (listed.code !== 0) continue;
+    for (const block of listed.stdout.split("\n\n")) {
+      const tree = block.match(/^worktree (.+)$/m)?.[1], branch = block.match(/^branch refs\/heads\/(.+)$/m)?.[1];
+      if (!tree || !branch || tree.includes("/.claude/worktrees/")) continue; // not the ones Claude Code makes for its own agents
+      found.push({ project, branch, folder: sub ? tree.replace(/\/[^/]+\/?$/, "") : tree });
+    }
+  }
+  return found;
+}
+
+export function initPick(view, cx) {
+  const { board } = props().pick, root = shared(ROOT);
+  view.list = null;
+  view.handle.focus();
+  if (typeof root !== "string" || !root) { view.problem = "Choose the projects folder in the Projects column first."; return; }
+  cx.spawn(async (cx) => {
+    try { view.list = await checkouts(root, board); } catch (e) { view.problem = String(e?.message ?? e); }
+    cx.notify();
+  });
+}
+
+// The task is tied to the branch, and its space shown: the one open on that folder, else a new one there.
+function pick(at) {
+  const { task, board } = props().pick;
+  link(task, board, at.project, at.branch);
+  const open = spaces().find((s) => !s.machine && s.folder === at.folder);
+  closeOverlay(props().overlay);
+  if (open) run("space.select", { id: open.id });
+  else run("space.new", { folder: at.folder });
+}
+
+export function renderPick(view) {
+  const t = theme(), { task, board } = props().pick, overlay = props().overlay, list = view.list ?? [];
+  const tied = (at) => (shared(LINKS) ?? []).some((l) => l.task === task.gid && l.project === at.project && l.branch === at.branch);
+  return v_flex().id("task-pick").track_focus(view.handle)
+    .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(overlay); cx.stop_propagation(); } })
+    .size_full().p(18).gap(8).bg(t.popover).text_color(t.foreground).text_size(12.5)
+    .child(h_flex().items_center().child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().child("Link to a branch"))
+      .child(div().text_size(11).text_color(t.dim).child("Esc")))
+    .child(div().text_color(t.muted).child(task.name))
+    .child(div().pt(4).text_size(11).text_color(t.dim).child("Checkouts and worktrees of this board's repos. Picking one ties the task to it and shows its space."))
+    .child(v_flex().id("pick-list").flex_1().min_h(0).overflow_y_scrollbar()
+      .children(list.map((at, i) => h_flex().id(`pick-${i}`).h(30).px(8).gap(8).items_center().rounded(6).cursor_pointer()
+        .hover((s) => s.bg(t.hover)).on_click(() => pick(at))
+        .child(icon("git-branch", 13).text_color(tied(at) ? t.accent : t.muted))
+        .child(div().flex_none().max_w(240).truncate().child(at.branch))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(tilde(at.folder)))
+        .when(tied(at), (el) => el.child(div().flex_none().text_size(11).text_color(t.accent).child("linked")))))
+      .when(!list.length, (el) => el.child(div().px(8).py(6).text_color(view.problem ? t.blocked : t.dim)
+        .child(view.problem || (view.list ? (board.repos.length ? "No checkout of this board's repos was found." : "This board has no repo yet: tick one in Boards (the gear).") : "Looking…")))));
 }
 
 // ---- the start dialog: props { start: { task, board } }

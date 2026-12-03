@@ -13,14 +13,16 @@ export function shapeFields(settings) {
 }
 
 // The fields a board's rows show, guessed by name and kind: story points are a
-// number, priority and status are choices. null where nothing looks like it;
-// status "sections" means the board's columns are the status.
+// number (or, on some boards, a choice whose options are the numbers), priority
+// and status are choices. null where nothing looks like it; status "sections"
+// means the board's columns are the status.
+const POINTS = /story\s*points?|^points?$|estimat|^sp$|effort|size/i;
 export function detectFields(fields) {
   const find = (kind, pattern) => fields.find((f) => f.kind === kind && pattern.test(f.name))?.gid ?? null;
   return {
-    points: find("number", /story\s*points?|^points?$|estimat|^sp$|effort|size/i),
+    points: find("number", POINTS) ?? find("enum", POINTS),
     priority: find("enum", /priorit/i),
-    status: find("enum", /^status$|task\s*status|progress|stage|state/i) ?? "sections",
+    status: find("enum", /^status\b|task\s*status|progress|stage|state/i) ?? "sections",
   };
 }
 
@@ -57,13 +59,21 @@ export function tasksFor(tasks, board, me, all = false) {
   return tasks.filter((t) => t.assignee === me && (all || inSprint(t, board)));
 }
 
+// A task's story points from its field: the number, or the number a chosen option is named ("3", "3 pts").
+function pointsOf(field) {
+  if (!field) return null;
+  if (field.number !== null) return field.number;
+  const named = parseFloat(field.option?.name ?? field.text ?? "");
+  return Number.isFinite(named) ? named : null;
+}
+
 // What a row says of a task on a board: { points, priority: { name, color }, status: { name, color } }, each null when unset.
 export function rowOf(task, board) {
   const fields = board.fields ?? {};
   const section = task.places.find((p) => p.project === board.gid)?.section ?? null;
   const pick = (gid) => (gid && task.fields[gid]?.option ? { name: task.fields[gid].option.name, color: task.fields[gid].option.color } : null);
   return {
-    points: fields.points ? task.fields[fields.points]?.number ?? null : null,
+    points: fields.points ? pointsOf(task.fields[fields.points]) : null,
     priority: pick(fields.priority),
     status: fields.status === "sections" || !fields.status ? (section ? { name: section.name, color: null } : null) : pick(fields.status),
   };

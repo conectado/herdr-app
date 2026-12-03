@@ -11,7 +11,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, hc, home, run, theme, props, shared, setShared, window, checking, layout, spaces, panes, agents, notify, openOverlay, closeOverlay } from "herdr";
 import { me as readMe, projects as readProjects, sections as readSections, fields as readFields, tasks as readTasks, saveToken, applyStatus } from "./api.js";
 import { changeText, detectFields, linksFor, pointsText, projectOf, rowOf, taskPrompt, tasksFor, toneOf } from "./shape.js";
-import { DO, LINKS, PENDING, initMenu, renderMenu, initStart, renderStart } from "./work.js";
+import { DO, LINKS, PENDING, initMenu, renderMenu, initStart, renderStart, initPick, renderPick } from "./work.js";
 
 // The tasks each open space is on, for every mod: { [space id]: [{ gid, name, points, status }] }.
 const SPACES = "asana.spaces";
@@ -53,6 +53,7 @@ export default class Asana extends View {
     }
     if (p.menu) return initMenu(this);
     if (p.start) return initStart(this, cx);
+    if (p.pick) return initPick(this, cx);
     this.tasks = {}; // per board gid
     this.all = localStorage.getItem("all") === "true";
     this.saved = shared(TOKEN)?.at;
@@ -93,6 +94,11 @@ export default class Asana extends View {
             const [sections, fields] = await Promise.all([readSections(board.gid), readFields(board.gid).catch(() => [])]);
             this.put(board.gid, { options: { sections, enums: fields.filter((f) => f.kind === "enum") } });
           } catch {}
+        }
+        // A board whose fields were guessed before story points could be a choice field (and "Status (…)" a status) is guessed again, once, where the guess found nothing.
+        for (const board of Object.values(boards()).filter((b) => b.options && b.fields && !b.guessed)) {
+          const again = detectFields(board.options.enums);
+          this.put(board.gid, { guessed: 2, fields: { ...board.fields, points: board.fields.points ?? again.points, status: board.fields.status === "sections" ? again.status : board.fields.status } });
         }
         this.tasks = tasks;
         this.problems = problems;
@@ -441,7 +447,7 @@ export default class Asana extends View {
         .children(enums.flatMap((f) => f.options.map((o) => line(`sprint-f-${f.gid}-${o.gid}`, sprint.kind === "field" && sprint.gid === f.gid && sprint.option === o.gid, `${f.name}: ${o.name}`,
           () => this.put(board.gid, { sprint: { kind: "field", gid: f.gid, option: o.gid, name: o.name } }), true))))
         .child(title("What the rows show"))
-        .child(cycle("points", "Story points", [...numbers.map((f) => ({ value: f.gid, label: f.name })), { value: null, label: "none" }]))
+        .child(cycle("points", "Story points", [...[...numbers, ...enums].map((f) => ({ value: f.gid, label: f.name })), { value: null, label: "none" }]))
         .child(cycle("priority", "Priority", [...enums.map((f) => ({ value: f.gid, label: f.name })), { value: null, label: "none" }]))
         .child(cycle("status", "Status", [...enums.map((f) => ({ value: f.gid, label: f.name })), { value: "sections", label: "the board's sections" }]));
     }
@@ -473,6 +479,7 @@ export default class Asana extends View {
     if (p.setup) return this.setupDialog(cx);
     if (p.menu) return renderMenu(this);
     if (p.start) return renderStart(this);
+    if (p.pick) return renderPick(this);
     return this.column(cx);
   }
 }
