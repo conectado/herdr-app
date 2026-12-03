@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
+import { cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
 
 const node = (over: Record<string, unknown> = {}) => ({
   number: 7, title: "Fix it", url: "https://github.com/Acme/app/pull/7", isDraft: false, updatedAt: "2026-12-01T10:00:00Z",
@@ -131,8 +131,47 @@ test("a pull in full has its checks failing first, threads unresolved first and 
   expect(fix).toContain("b.rs:9 (the code has changed since the comment)");
   expect(fix).toContain("ghost: why?\n\ngabi: because");
   expect(fix).toContain("-x\n+y");
-  expect(fix).toContain("Do not push");
+  expect(fix).toContain("Never push");
+  expect(fix).toContain("Resolve it now, by yourself");
+  const talk = fixPrompt(detail, { thread: detail.threads[0] }, "discuss");
+  expect(talk).toContain("Do not change anything yet");
+  expect(talk).toContain("git diff origin/main...HEAD");
+  expect(talk).not.toContain("Review-Thread"); // this thread's comment has no address
   expect(fixPrompt(detail, { check: detail.checks[1] })).toContain('The check "test" is failing (u2).\n\n2 failed\n\nboom');
   expect(checksOfRuns([{ workflow_id: 1, name: "CI", created_at: "a", status: "completed", conclusion: "failure", html_url: "h" }, { workflow_id: 1, name: "CI", created_at: "b", status: "completed", conclusion: "success", html_url: "h2" },
     { workflow_id: 2, name: "Docs", created_at: "a", status: "queued", conclusion: null }]).map((c) => [c.name, c.state, c.url])).toEqual([["Docs", "pending", undefined ?? null], ["CI", "success", "h2"]]);
+});
+
+test("jobs stand in for check runs, and a failed job's log is cut to its error", () => {
+  const runs = [{ id: 10, workflow_id: 1, name: "CI", created_at: "a", status: "completed", conclusion: "failure" }, { id: 11, workflow_id: 1, name: "CI", created_at: "b", status: "completed", conclusion: "failure", html_url: "r11" },
+    { id: 12, workflow_id: 2, name: "sync.yml", created_at: "a", status: "completed", conclusion: "failure", html_url: "r12", display_title: "Fix it" }];
+  const jobs = { 11: [{ id: 1, name: "lint", status: "completed", conclusion: "success", html_url: "j1" }, { id: 2, name: "test", status: "completed", conclusion: "failure", html_url: "j2", steps: [{ name: "setup", conclusion: "success" }, { name: "cargo test", conclusion: "failure" }] },
+    { id: 3, name: "deploy", status: "completed", conclusion: "skipped" }, { id: 4, name: "docs", status: "in_progress", conclusion: null }], 10: [{ id: 9, name: "old", status: "completed", conclusion: "failure" }] };
+  expect(checksOfJobs(runs, jobs).map((c) => [c.name, c.state, c.job ?? null, c.summary])).toEqual([
+    ["CI / test", "failure", 2, "Failed step: cargo test"], ["sync.yml", "failure", null, "Fix it"], ["CI / docs", "pending", 4, ""], ["CI / lint", "success", 1, ""]]);
+  const log = ["2026-10-09T03:03:00.0000000Z ##[group]Run actions/checkout", "2026-10-09T03:03:01.0000000Z done", "2026-10-09T03:03:02.0000000Z ##[endgroup]",
+    "2026-10-09T03:03:10.0000000Z ##[group]Run cargo clippy", "2026-10-09T03:03:11.0000000Z cargo clippy", "2026-10-09T03:03:12.0000000Z ##[endgroup]",
+    "2026-10-09T03:03:30.0000000Z \x1b[31merror\x1b[0m: unused variable `x`", "2026-10-09T03:03:40.0116820Z ##[error]Process completed with exit code 101.", "2026-10-09T03:03:41.0000000Z Post job cleanup."].join("\n");
+  expect(logExcerpt(log)).toBe("##[group]Run cargo clippy\ncargo clippy\nerror: unused variable `x`\n##[error]Process completed with exit code 101.");
+  expect(logExcerpt(log, 2).split("\n")).toHaveLength(2);
+  expect(logExcerpt("a\nb")).toBe("a\nb");
+});
+
+test("a review bot's comment reads as on GitHub, and its agent instructions go only to the agent", () => {
+  const body = ['<!-- coderabbit-ai-generated:v1 -->', '<picture><img src="https://x/major-16.svg" width="16" alt=""></picture> Major · Functional Correctness · Quick win',
+    "Record JR-4 only after its clauses have been checked.", "Revoking a token that no probe ever used can record JR-4.", "```rust", "let a = 1;", "let b = 2;", "```",
+    "<!-- ai-agent-prompt:start -->", "<details>", '<summary><picture><source media="(prefers-color-scheme: dark)" srcset="d.svg"><img src="b.svg" alt=""></picture> Prompt to fix issue</summary>', "<dl>", "<dd>",
+    "Verify each finding against current code.", "</dd>", "</dl>", "</details>", "<!-- ai-agent-prompt:end -->", "<!-- fingerprinting:phantom -->", "Source: Coding guidelines", "<!-- This is an auto-generated comment by CodeRabbit -->"].join("\n");
+  expect(cleanBody(body)).toBe("Major · Functional Correctness · Quick win  \nRecord JR-4 only after its clauses have been checked.  \nRevoking a token that no probe ever used can record JR-4.  \n```rust\nlet a = 1;\nlet b = 2;\n```\n\nSource: Coding guidelines");
+  const forAgent = cleanBody(body, true);
+  expect(forAgent).toContain("**Prompt to fix issue**");
+  expect(forAgent).toContain("Verify each finding against current code.");
+  expect(forAgent).not.toMatch(/<[a-z!]/);
+  expect(cleanBody(null)).toBe("");
+
+  const thread = { path: "a.rs", line: 3, outdated: false, hunk: "", comments: [{ author: "bot", body: "short", prompt: "short\n\n**Prompt to fix issue**\n\nVerify.", url: "https://github.com/a/b/pull/1#discussion_r9" }] };
+  const sent = fixPrompt({ repo: "a/b", number: 1, title: "T", head: "h", base: "main" }, { thread });
+  expect(sent).toContain("Verify.");
+  expect(sent).toContain("`Review-Thread: https://github.com/a/b/pull/1#discussion_r9`");
+  expect(commitsOf("abc1234\thttps://github.com/a/b/pull/1#discussion_r9 https://x/2\ndef5678\t\n0123abc\thttps://x/2\n")).toEqual({ "https://github.com/a/b/pull/1#discussion_r9": "abc1234", "https://x/2": "abc1234" });
 });

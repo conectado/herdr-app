@@ -3,9 +3,9 @@
 // sends a failing check or an unresolved thread to the space's agent.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { spaces, panes, agents, layout, hc, run, theme, shared, setShared, window, notify, knownAgents, checking } from "herdr";
-import { pull as readPull } from "./github.js";
-import { fixPrompt } from "./shape.js";
+import { spaces, panes, agents, layout, hc, exec, run, theme, shared, setShared, window, notify, knownAgents, checking, settings } from "herdr";
+import { pull as readPull, jobLog } from "./github.js";
+import { commitsOf, fixPrompt, TRAILER } from "./shape.js";
 
 const SPACES = "review.spaces", CHOICE = "review.choice", ALIVE = "review.alive";
 
@@ -28,6 +28,7 @@ function showing() {
 
 export function initPanel(view, cx) {
   view.detail = null;
+  view.logs = {};
   view.argv = ["claude"];
   if (checking()) return;
   knownAgents().then((list) => { view.argv = list.find((a) => a.key === "claude")?.run ?? ["claude"]; }, () => {});
@@ -39,6 +40,11 @@ export function initPanel(view, cx) {
 
 function folds() {
   try { return JSON.parse(localStorage.getItem("folds") ?? "{}") ?? {}; } catch { return {}; }
+}
+
+// The threads put before the agent: { [thread fold id]: { mode: "discuss" | "fix", at } }.
+function sentItems() {
+  try { return JSON.parse(localStorage.getItem("sent") ?? "{}") ?? {}; } catch { return {}; }
 }
 
 function toggle(id, open, cx) {
@@ -57,6 +63,13 @@ function load(view, on, cx, quiet = false, rendering = false) {
   cx.spawn(async (cx) => {
     try {
       const detail = await readPull(on.repo, on.number);
+      // The local commits that name a thread (see TRAILER): a thread answered here, pushed or not.
+      let commits = view.commits ?? {};
+      try {
+        const log = await exec("git", ["--no-optional-locks", "log", "-n", "300", `--format=%h%x09%(trailers:key=${TRAILER},valueonly,separator=%x20)`], { cwd: on.folder });
+        if (log.code === 0) commits = commitsOf(log.stdout);
+      } catch {}
+      if (view.detailKey === on.key) view.commits = commits;
       if (view.detailKey === on.key) { view.detail = detail; view.detailError = null; }
     } catch (e) {
       if (view.detailKey === on.key && !(quiet && view.detail)) view.detailError = String(e?.message ?? e);
@@ -66,25 +79,48 @@ function load(view, on, cx, quiet = false, rendering = false) {
   });
 }
 
-// To the space's Claude Code session, else its first agent; with none, a new session starts on it.
-function fix(view, space, item) {
-  const text = fixPrompt(view.detail, item), what = item.thread ? `the thread on ${item.thread.path.split("/").at(-1)}` : item.check.name;
-  const here = agents().filter((a) => a.space === space.id);
-  const agent = here.find((a) => a.program?.key === "claude") ?? here[0];
-  if (!agent) {
-    run("tab.new", { space: space.id, argv: view.argv, task: text });
-    return notify({ title: "Started a session to fix it", body: what });
-  }
-  hc(["send", agent.address, text]).then(
-    (r) => (r.code === 0 ? notify({ title: `Sent to ${agent.program?.name ?? "the agent"}`, body: what })
-      : notify({ title: "Couldn't send it", body: r.stderr.trim() || r.stdout.trim(), level: "warning" })),
-    (e) => notify({ title: "Couldn't send it", body: String(e?.message ?? e), level: "warning" }));
+// A failed job's log, read once per job: view.logs[job] is { loading } | { text } | { error }.
+function readLog(view, check, cx) {
+  const had = view.logs[check.job];
+  if (had) return had.promise ?? Promise.resolve(had);
+  const entry = view.logs[check.job] = { loading: true };
+  entry.promise = jobLog(view.detail.repo, check.job).then((text) => ({ text }), (e) => ({ error: String(e?.message ?? e) })).then((got) => {
+    view.logs[check.job] = got;
+    cx.notify();
+    return got;
+  });
+  cx.notify();
+  return entry.promise;
+}
+
+// To the space's Claude Code session, else its first agent; with none, a new
+// session starts on it. A failed job goes with the end of its log.
+function fix(view, space, item, mode, cx) {
+  const pull = view.detail, what = item.thread ? `the thread on ${item.thread.path.split("/").at(-1)}` : item.check.name;
+  cx.spawn(async (cx) => {
+    const log = item.check?.job ? (await readLog(view, item.check, cx)).text : null;
+    const text = fixPrompt(pull, { ...item, log }, mode);
+    if (item.thread) localStorage.setItem("sent", JSON.stringify({ ...sentItems(), [`thread-${item.thread.id}`]: { mode, at: Date.now() } }));
+    const here = agents().filter((a) => a.space === space.id);
+    const agent = here.find((a) => a.program?.key === "claude") ?? here[0];
+    if (!agent) {
+      run("tab.new", { space: space.id, argv: view.argv, task: text });
+      return notify({ title: mode === "discuss" ? "Started a session on it" : "Started a session to fix it", body: what });
+    }
+    try {
+      const r = await hc(["send", agent.address, text]);
+      if (r.code === 0) notify({ title: `Sent to ${agent.program?.name ?? "the agent"}`, body: what });
+      else notify({ title: "Couldn't send it", body: r.stderr.trim() || r.stdout.trim(), level: "warning" });
+    } catch (e) {
+      notify({ title: "Couldn't send it", body: String(e?.message ?? e), level: "warning" });
+    }
+  });
 }
 
 const STATE = { success: "ansi2", failure: "ansi1", pending: "ansi3" };
 
 export function renderPanel(view, cx) {
-  const t = theme(), open = folds();
+  const t = theme(), open = folds(), sent = sentItems();
   const space = spaces().find((s) => s.active), on = space ? (shared(SPACES) ?? {})[space.id] : null;
   const note = (text) => div().px(14).py(4).text_size(12).text_color(t.dim).child(text);
   const button = (id, name, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.muted)
@@ -134,9 +170,9 @@ export function renderPanel(view, cx) {
     .child(div().text_size(11).text_color(t.dim).truncate().child(`${pr.head} → ${pr.base}`))
     .when(Boolean(view.detailError), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(view.detailError)));
 
-  const fold = (id, isOpen, row, body) => v_flex().flex_none()
+  const fold = (id, isOpen, row, body, opening) => v_flex().flex_none()
     .child(h_flex().id(`fold-${id}`).min_h(28).px(8).gap(6).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => toggle(id, isOpen, cx))
+      .on_click((_e, cx) => { if (!isOpen) opening?.(cx); toggle(id, isOpen, cx); })
       .child(icon(isOpen ? "chevron-down" : "chevron-right", 11).text_color(t.dim)).child(row))
     .when(isOpen, (el) => el.child(body()));
   const section = (id, title, count, tone, startsOpen, rows) => {
@@ -145,34 +181,53 @@ export function renderPanel(view, cx) {
       .child(div().font_medium().child(title))
       .child(div().text_size(11).text_color(tone ?? t.dim).child(String(count))), () => v_flex().pl(6).gap(1).children(rows()));
   };
-  const fixButton = (id, item) => h_flex().id(id).h(22).px(8).flex_none().items_center().rounded(6).bg(t.raised).text_size(11.5).text_color(t.foreground).cursor_pointer()
-    .hover((s) => s.opacity(0.85)).tooltip("Send this to the space's agent to fix (nothing is pushed)")
-    .on_click((_e, cx) => { cx.stop_propagation(); fix(view, space, item); }).child("Fix");
+  const act = (id, label, tip, item, mode, strong) => h_flex().id(id).h(22).px(7).flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
+    .bg(strong ? t.raised : t.background).border_1().border_color(t.border).text_color(strong ? t.foreground : t.muted)
+    .hover((s) => s.opacity(0.85).text_color(t.foreground)).tooltip(tip)
+    .on_click((_e, cx) => { cx.stop_propagation(); fix(view, space, item, mode, cx); }).child(label);
+  // Discuss puts it before the space's agent to talk through; Auto-fix has the agent resolve it alone.
+  const fixButton = (id, item) => h_flex().gap(4).flex_none()
+    .child(act(`${id}-discuss`, "Discuss", "Bring this to the space's session: it explains the context and proposes, and changes nothing until you say", item, "discuss", true))
+    .child(act(`${id}-auto`, "Auto-fix", "Have the space's session resolve this by itself (nothing is pushed)", item, "fix", false));
+  // The code a thread is on: the end of its diff hunk, where the comment sits.
+  const hunkView = (th, id) => v_flex().id(`hunk-${id}`).py(5).rounded(6).bg(t.background).border_1().border_color(t.border).overflow_hidden()
+    .font_family(settings().font_family ?? "JetBrains Mono").text_size(11)
+    .child(div().px(8).pb(3).text_color(t.dim).truncate().child(`${th.path}${th.line ? `:${th.line}` : ""}`))
+    .children(th.hunk.split("\n").slice(-9).map((line) => div().px(8).whitespace_nowrap().overflow_hidden()
+      .text_color(line.startsWith("+") ? t.ansi2 : line.startsWith("-") ? t.ansi1 : line.startsWith("@@") ? t.dim : t.muted).child(line.replace(/\t/g, "    ") || " ")));
 
   const check = (c) => {
-    const id = `check-${pr.number}-${c.id}`, isOpen = open[id] ?? false;
+    const id = `check-${pr.number}-${c.id}`, isOpen = open[id] ?? false, failed = c.state === "failure" && Boolean(c.job), log = failed ? view.logs[c.job] : null;
     return fold(id, isOpen, h_flex().flex_1().min_w(0).gap(7).items_center()
       .child(div().size(6).rounded(3).flex_none().bg(t[STATE[c.state]]))
-      .child(div().flex_1().min_w(0).truncate().text_color(c.state === "success" ? t.muted : t.foreground).child(c.name))
+      .child(div().flex_1().min_w(0).truncate().text_color(c.state === "success" ? t.muted : t.foreground).tooltip(c.name).child(c.name))
       .when(mine && c.state === "failure", (el) => el.child(fixButton(`fix-${id}`, { check: c }))),
     () => v_flex().pl(26).pr(10).pb(6).gap(4).text_size(12).text_color(t.muted)
-      .child(div().child(c.state === "success" ? "Passed." : c.state === "pending" ? "Still running, or waiting." : "Failed."))
-      .when(Boolean(c.summary), (el) => el.child(TextView.markdown(`md-${id}`, c.summary).raw_html(false).selectable(true)))
-      .when(Boolean(c.url), (el) => el.child(div().text_size(11).text_color(t.dim).child(TextView.markdown(`url-${id}`, `<${c.url}>`).selectable(true)))));
+      .child(div().child(c.summary || (c.state === "success" ? "Passed." : c.state === "pending" ? "Still running, or waiting." : "Failed.")))
+      .when(failed && !log, (el) => el.child(div().id(`log-ask-${id}`).text_color(t.accent).cursor_pointer().on_click((_e, cx) => { readLog(view, c, cx); }).child("Show the end of its log")))
+      .when(Boolean(log?.loading), (el) => el.child(div().text_color(t.dim).child("Reading its log…")))
+      .when(Boolean(log?.error), (el) => el.child(div().text_color(t.blocked).child(log.error)))
+      .when(Boolean(log?.text), (el) => el.child(div().id(`log-${id}`).max_h(280).p(8).rounded(6).bg(t.background).border_1().border_color(t.border).overflow_y_scrollbar()
+        .font_family(settings().font_family ?? "JetBrains Mono").text_size(11).text_color(t.foreground)
+        .child(TextView.markdown(`logmd-${id}`, "```\n" + log.text.replace(/```/g, "'''") + "\n```").raw_html(false).selectable(true))))
+      .when(Boolean(c.url), (el) => el.child(div().text_size(11).text_color(t.dim).child(TextView.markdown(`url-${id}`, `<${c.url}>`).selectable(true)))),
+    failed ? (cx) => { readLog(view, c, cx); } : null);
   };
 
   const thread = (th) => {
     const id = `thread-${th.id}`, isOpen = open[id] ?? false, first = th.comments[0];
+    const done = view.commits?.[first.url], state = done ? `fixed in ${done}` : sent[id]?.mode === "discuss" ? "discussing" : sent[id] ? "fixing" : null;
     const where = `${th.path.split("/").at(-1)}${th.line ? `:${th.line}` : ""}`;
     return fold(id, isOpen, v_flex().flex_1().min_w(0).py(4)
       .child(h_flex().gap(6).items_center()
         .child(div().min_w(0).truncate().text_size(12).text_color(th.resolved ? t.muted : t.foreground).tooltip(th.path).child(where))
         .when(th.outdated, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("outdated")))
+        .when(Boolean(state), (el) => el.child(div().flex_none().text_size(10.5).text_color(done ? t.ansi2 : t.ansi3).tooltip(done ? "A local commit names this thread; push it and resolve the thread on GitHub" : "Sent to the session").child(state)))
         .child(div().flex_1())
         .when(th.comments.length > 1, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(th.comments.length))))
         .when(mine && !th.resolved, (el) => el.child(fixButton(`fix-${id}`, { thread: th }))))
       .when(!isOpen, (el) => el.child(div().truncate().text_size(11.5).text_color(t.dim).child(`${first.author}: ${first.body.replace(/\s+/g, " ").slice(0, 200)}`))),
-    () => v_flex().pl(26).pr(10).pb(8).gap(8).children(th.comments.map((c, i) => v_flex().gap(2)
+    () => v_flex().pl(26).pr(10).pb(8).gap(8).when(Boolean(th.hunk), (el) => el.child(hunkView(th, id))).children(th.comments.map((c, i) => v_flex().gap(2)
       .child(h_flex().gap(6).text_size(11).child(div().font_medium().text_color(t.foreground).child(c.author)).child(div().text_color(t.dim).child(ago(c.at))))
       .child(div().text_size(12.5).child(TextView.markdown(`md-${id}-${i}`, c.body).raw_html(false).selectable(true))))));
   };

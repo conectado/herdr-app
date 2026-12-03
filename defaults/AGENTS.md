@@ -269,11 +269,20 @@ of `panel-body`): its title, state and branches, then folds for Checks
 (failing first; open one for its summary and link), Unresolved and
 Resolved review threads (open one for its comments) and Reviews. It asks
 GitHub when the space changes, every minute while it shows, and with its
-button. On the person's own pull, each failing check and unresolved
-thread has Fix: the check or thread, its file, line and diff are sent to
+button. A fine-grained token reads a commit's overall state but not its
+check runs, so the checks are then the jobs of its Actions runs; a failed
+job's fold shows its failed steps and the end of its log. An open thread
+shows the diff it is on above its comments; review bots' HTML is taken out
+of comments. On the person's own pull, each failing check and unresolved
+thread has two buttons, which send it (file, line, diff, comments, log) to
 the space's Claude Code session (`hc send`; with no agent in the space a
-new session starts on it), with the instruction not to push or reply on
-GitHub. A branch that is the head of several pulls asks which one first;
+new session starts on it). Discuss asks the session to place it in the
+pull's other changes and the codebase, explain it and propose, changing
+nothing until told; Auto-fix asks it to resolve it alone. Both forbid
+pushing and replying on GitHub, and ask that a thread's fix be one commit
+whose message ends with `Review-Thread: <the comment's address>`: a
+thread with such a commit in the checkout shows `fixed in <commit>`, and
+one sent shows `discussing` or `fixing`. A branch that is the head of several pulls asks which one first;
 the layers button asks again. The spaces are matched to pulls by the list
 in the Projects column, so that column must have been shown once.
 
@@ -1575,7 +1584,8 @@ All of it is in `herdr.d.ts`. In short:
 
 Mods are trusted code: commands and network access (including `fetch`) are unrestricted.
 Other built-ins: `localStorage` (shared by mod and props), `console.log`, `fetch`
-(the response has `status`, `ok`, `url`, `headers` with lower-case names, `text()`, `json()`),
+(the response has `status`, `ok`, `url`, `headers` with lower-case names, `text()`, `json()`;
+`redirect: "manual"` in its options returns a redirect instead of following it),
 `import * as fs from "fs/promises"` (read in home, write under `~/.config/herdr-app`).
 
 ## herdr-core (`hc`)

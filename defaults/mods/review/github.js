@@ -8,7 +8,7 @@
 // Enterprise's).
 import { appHome, readTextFile, exec } from "herdr";
 import * as fs from "fs/promises";
-import { checksOfRuns, ciOf, expiryOf, mergeLists, shapeDetail, shapeLists, tokensOf } from "./shape.js";
+import { checksOfJobs, ciOf, expiryOf, logExcerpt, mergeLists, shapeDetail, shapeLists, tokensOf } from "./shape.js";
 
 export const TOKENS_FILE = "github-tokens.json";
 const SINGLE_FILE = "github-token";
@@ -131,23 +131,44 @@ const DETAIL = `query($owner: String!, $name: String!, $number: Int!) {
   } }
 }`;
 
-// One pull request in full (see shapeDetail), read with its owner's token, else the one for the rest.
-export async function pull(repo, number) {
+// The token that reads a repo: its owner's, else the one for the rest.
+async function reader(repo) {
   const { tokens, api } = await access();
-  const [owner, name] = repo.split("/");
-  const token = tokens[owner.toLowerCase()] ?? tokens["*"] ?? Object.values(tokens)[0];
+  const owner = repo.split("/")[0].toLowerCase();
+  const token = tokens[owner] ?? tokens["*"] ?? Object.values(tokens)[0];
   if (!token) throw new GitHubError("No token yet.", true);
-  const to = { api, owner: owner.toLowerCase(), token };
+  return { api, owner, token };
+}
+
+// One pull request in full (see shapeDetail).
+export async function pull(repo, number) {
+  const to = await reader(repo), [owner, name] = repo.split("/");
   const data = await graphql(to, DETAIL, { owner, name, number });
   const detail = shapeDetail(data.repository?.pullRequest, data.viewer?.login);
   if (!detail) throw new GitHubError(`GitHub has no pull request ${repo}#${number} for this token.`);
-  // Without a rollup (see fillChecks), the checks are the head commit's workflow runs.
+  // A fine-grained token gets the rollup's state but not its check runs: the
+  // checks are then the jobs of the head commit's workflow runs.
   if (!detail.checks.length && detail.sha) {
     try {
       const [runs, status] = await Promise.all([rest(to, `/repos/${repo}/actions/runs?head_sha=${detail.sha}&per_page=100`), rest(to, `/repos/${repo}/commits/${detail.sha}/status`)]);
-      detail.checks = checksOfRuns(runs?.workflow_runs);
+      const jobs = {};
+      await Promise.all((runs?.workflow_runs ?? []).slice(0, 30).map(async (run) => {
+        jobs[run.id] = (await rest(to, `/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`))?.jobs ?? [];
+      }));
+      detail.checks = checksOfJobs(runs?.workflow_runs, jobs);
       detail.ci = detail.ci ?? ciOf(runs?.workflow_runs, status);
     } catch {}
   }
   return detail;
+}
+
+// Why a job failed: the end of its log (see logExcerpt). GitHub answers with a
+// redirect to a signed address on another host; it is followed by hand,
+// without the token, which that host neither needs nor should see.
+export async function jobLog(repo, job) {
+  const to = await reader(repo);
+  const where = await fetch(`${to.api}/repos/${repo}/actions/jobs/${job}/logs`, { redirect: "manual", headers: { Authorization: `Bearer ${to.token}`, "User-Agent": "herdr-app" } });
+  const log = where.status >= 300 && where.status < 400 && where.headers.location ? await fetch(where.headers.location) : where;
+  if (!log.ok) throw new GitHubError(log.status === 410 ? "The job's log has expired." : `The job's log couldn't be read (${log.status}).`);
+  return logExcerpt(await log.text());
 }

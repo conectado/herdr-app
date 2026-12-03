@@ -4043,6 +4043,8 @@ interface ShellFetchOptions {
   /** Client-managed framing headers such as Host and Content-Length are refused. */
   headers?: Record<string, string>;
   body?: string | Uint8Array;
+  /** "manual": a redirect is returned as the response (its status, its `location` header) instead of followed. */
+  redirect?: "follow" | "manual";
 }
 declare function fetch(url: string, options?: ShellFetchOptions): Promise<ShellFetchResponse>;
 declare const process: typeof import("process").default;

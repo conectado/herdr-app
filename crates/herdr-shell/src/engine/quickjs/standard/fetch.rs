@@ -40,6 +40,8 @@ struct FetchOptions {
     method: reqwest::Method,
     headers: reqwest::header::HeaderMap,
     body: Vec<u8>,
+    /// `redirect: "manual"`: a redirect is the answer (its status and Location), not followed.
+    manual: bool,
 }
 
 impl Default for FetchOptions {
@@ -48,6 +50,7 @@ impl Default for FetchOptions {
             method: reqwest::Method::GET,
             headers: reqwest::header::HeaderMap::new(),
             body: Vec::new(),
+            manual: false,
         }
     }
 }
@@ -65,11 +68,11 @@ impl<'js> FromJs<'js> for FetchOptions {
         };
         for key in object.keys::<String>() {
             let key = key?;
-            if !matches!(key.as_str(), "method" | "headers" | "body") {
+            if !matches!(key.as_str(), "method" | "headers" | "body" | "redirect") {
                 return Err(Exception::throw_type(
                     ctx,
                     &format!(
-                        "unknown option `{key}` for fetch(url, options); expected method, headers or body"
+                        "unknown option `{key}` for fetch(url, options); expected method, headers, body or redirect"
                     ),
                 ));
             }
@@ -81,10 +84,21 @@ impl<'js> FromJs<'js> for FetchOptions {
         };
         let headers = parse_headers(ctx, object.get("headers")?)?;
         let body = parse_body(ctx, object.get("body")?)?;
+        let manual = match object.get::<_, Option<String>>("redirect")?.as_deref() {
+            None | Some("follow") => false,
+            Some("manual") => true,
+            Some(other) => {
+                return Err(Exception::throw_type(
+                    ctx,
+                    &format!("fetch(url, options).redirect `{other}` is not \"follow\" or \"manual\""),
+                ));
+            }
+        };
         Ok(Self {
             method,
             headers,
             body,
+            manual,
         })
     }
 }
@@ -239,6 +253,7 @@ fn request(
     let mut method = options.method;
     let mut headers = options.headers;
     let mut body = options.body;
+    let manual = options.manual;
     for _ in 0..=MAX_REDIRECTS {
         let response = client
             .request(method.clone(), url.clone())
@@ -246,7 +261,7 @@ fn request(
             .body(body.clone())
             .send()
             .map_err(|error| format!("fetching {url} failed: {error}"))?;
-        if follows_location(response.status()) {
+        if !manual && follows_location(response.status()) {
             let location = response
                 .headers()
                 .get(reqwest::header::LOCATION)
