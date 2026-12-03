@@ -8,9 +8,13 @@
 // its fields are the points, the priority and the status.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { exec, home, run, theme, props, shared, setShared, window, checking, layout, openOverlay, closeOverlay } from "herdr";
-import { me as readMe, projects as readProjects, sections as readSections, fields as readFields, tasks as readTasks, saveToken } from "./api.js";
-import { detectFields, pointsText, rowOf, tasksFor, toneOf } from "./shape.js";
+import { exec, hc, home, run, theme, props, shared, setShared, window, checking, layout, spaces, panes, agents, notify, openOverlay, closeOverlay } from "herdr";
+import { me as readMe, projects as readProjects, sections as readSections, fields as readFields, tasks as readTasks, saveToken, applyStatus } from "./api.js";
+import { changeText, detectFields, linksFor, pointsText, projectOf, rowOf, taskPrompt, tasksFor, toneOf } from "./shape.js";
+import { DO, LINKS, PENDING, initMenu, renderMenu, initStart, renderStart } from "./work.js";
+
+// The tasks each open space is on, for every mod: { [space id]: [{ gid, name, points, status }] }.
+const SPACES = "asana.spaces";
 
 // Who the token is and the workspace looked at: { gid, name, workspace: { gid, name }, workspaces }.
 const ME = "asana.me";
@@ -47,9 +51,14 @@ export default class Asana extends View {
       if (!checking()) this.loadSetup(cx);
       return;
     }
+    if (p.menu) return initMenu(this);
+    if (p.start) return initStart(this, cx);
     this.tasks = {}; // per board gid
     this.all = localStorage.getItem("all") === "true";
     this.saved = shared(TOKEN)?.at;
+    this.did = shared(DO)?.at; // one asked before this start is not done again
+    this.checkouts = new Map(); // folder → its repository's common dir
+    this.where = {}; // space id → { project, branch }
     if (checking()) return;
     this.refresh(cx);
     // Tasks move on their own; only while someone can see the list.
@@ -78,6 +87,13 @@ export default class Asana extends View {
         await Promise.all(Object.values(boards()).map(async (board) => {
           try { tasks[board.gid] = await readTasks(board.gid); } catch (e) { if (e?.setup) throw e; problems.push(`${board.name}: ${e?.message ?? e}`); }
         }));
+        // A board set up before its status choices were kept gets them now.
+        for (const board of Object.values(boards()).filter((b) => !b.options)) {
+          try {
+            const [sections, fields] = await Promise.all([readSections(board.gid), readFields(board.gid).catch(() => [])]);
+            this.put(board.gid, { options: { sections, enums: fields.filter((f) => f.kind === "enum") } });
+          } catch {}
+        }
         this.tasks = tasks;
         this.problems = problems;
         this.error = null;
@@ -89,11 +105,104 @@ export default class Asana extends View {
     });
   }
 
+  // Which project and branch each open space is on (asked of git once per
+  // folder), and so which tasks: published for the other mods.
+  match(cx) {
+    const all = panes(), root = shared(ROOT), local = spaces().filter((s) => !s.machine);
+    const place = (s) => { const tabs = new Set((s.tabs ?? []).map((c) => c.id)); return all.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder || null; };
+    const now = JSON.stringify([local.map((s) => [s.id, place(s), s.branch]), shared(LINKS) ?? null, root, Object.keys(this.tasks).length]);
+    if (now === this.matched || this.matching || typeof root !== "string") return;
+    this.matching = true;
+    cx.spawn(async (cx) => {
+      const where = {}, found = {};
+      let waited = false;
+      for (const space of local) {
+        const folder = place(space);
+        if (!folder || !space.branch) continue;
+        if (!this.checkouts.has(folder)) {
+          waited = true;
+          let common = null;
+          try {
+            const r = await exec("git", ["--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: folder });
+            if (r.code === 0) common = r.stdout.trim();
+          } catch {}
+          this.checkouts.set(folder, common);
+        }
+        const project = projectOf(this.checkouts.get(folder), root);
+        if (!project) continue;
+        where[space.id] = { project, branch: space.branch };
+        const tasks = linksFor(shared(LINKS), project, space.branch).map((l) => {
+          const board = boards()[l.board], task = (this.tasks[l.board] ?? []).find((t) => t.gid === l.task);
+          return task && board ? { gid: task.gid, name: task.name, points: rowOf(task, board).points, status: rowOf(task, board).status?.name ?? null } : null;
+        }).filter(Boolean);
+        if (tasks.length) found[space.id] = tasks;
+      }
+      this.where = where;
+      this.matched = now;
+      this.matching = false;
+      if (JSON.stringify(shared(SPACES) ?? {}) !== JSON.stringify(found)) setShared(SPACES, found);
+      if (waited) cx.notify(); // with every checkout known this still runs inside render, which may not ask for another
+    });
+  }
+
+  // What a menu asked for after closing: bring a task to a space's session, or open it in the browser.
+  act(what, cx) {
+    cx.spawn(async () => {
+      if (what.kind === "open") return void exec("xdg-open", [what.url]).catch(() => {});
+      if (what.kind !== "bring") return;
+      const board = boards()[what.board], task = (this.tasks[what.board] ?? []).find((t) => t.gid === what.task);
+      if (!board || !task) return;
+      const here = agents().filter((a) => a.space === what.space), agent = here.find((a) => a.program?.key === "claude") ?? here[0];
+      if (!agent) return notify({ title: "No session in this space", body: "Start Claude Code there first, or use Start on the task.", level: "warning" });
+      try {
+        const r = await hc(["send", agent.address, taskPrompt(task, board, false)]);
+        if (r.code === 0) notify({ title: `Sent to ${agent.program?.name ?? "the agent"}`, body: task.name });
+        else notify({ title: "Couldn't send it", body: r.stderr.trim() || r.stdout.trim(), level: "warning" });
+      } catch (e) {
+        notify({ title: "Couldn't send it", body: String(e?.message ?? e), level: "warning" });
+      }
+    });
+  }
+
+  // The person's yes to a waiting change: only now is Asana written to.
+  approve(change, cx) {
+    if (this.applying) return;
+    this.applying = change.id;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await applyStatus(change.task, change.op);
+        setShared(PENDING, (shared(PENDING) ?? []).filter((c) => c.id !== change.id));
+        notify({ title: "Asana updated", body: changeText(change) });
+        this.failed = null;
+      } catch (e) {
+        this.failed = { id: change.id, message: String(e?.message ?? e) };
+      }
+      this.applying = null;
+      cx.notify();
+      this.refresh(cx);
+    });
+  }
+
+  openMenu(task, board) {
+    const active = spaces().find((s) => s.active && !s.machine), here = active && this.where[active.id] ? { space: active.id, ...this.where[active.id] } : null;
+    const on = Object.entries(this.where).find(([, at]) => linksFor(shared(LINKS), at.project, at.branch).some((l) => l.task === task.gid))?.[0] ?? null;
+    const linked = Boolean(here) && linksFor(shared(LINKS), here.project, here.branch).some((l) => l.task === task.gid);
+    openOverlay({ mod: "asana", kind: "popup", width: 250, props: { menu: { task, board, here, on, linked } } });
+  }
+
   row(task, board, t) {
     const at = rowOf(task, board);
     const chip = (text, color) => div().flex_none().px(5).h(17).flex().items_center().rounded(5).border_1().border_color(color).text_size(10.5).text_color(color).child(text);
+    const tied = (shared(LINKS) ?? []).find((l) => l.task === task.gid);
+    const on = Object.entries(this.where).find(([, w]) => tied && w.project === tied.project && w.branch === tied.branch)?.[0] ?? null;
     return v_flex().id(`task-${board.gid}-${task.gid}`).min_h(42).flex_none().px(10).py(5).gap(3).justify_center().rounded(7).text_color(t.foreground)
-      .hover((s) => s.bg(t.hover)).tooltip(task.name)
+      .hover((s) => s.bg(t.hover)).tooltip(on ? `${task.name} (click: go to its space)` : `${task.name} (click: start it in a new worktree)`)
+      // A click goes to the space on its branch, or starts it; the rest is in its menu.
+      .on_click(() => (on ? run("space.select", { id: on }) : openOverlay({ mod: "asana", kind: "dialog", width: 480, height: 380, props: { start: { task, board } } })))
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.openMenu(task, board); })
+      .when(Boolean(tied), (el) => el.child(h_flex().gap(5).items_center().text_size(10.5).text_color(on ? t.accent : t.dim)
+        .child(icon("git-branch", 11)).child(div().min_w(0).truncate().child(`${tied.project} · ${tied.branch}`))))
       .child(h_flex().gap(7).items_center()
         .child(div().flex_1().min_w(0).truncate().child(task.name))
         .when(at.points !== null, (el) => el.child(div().flex_none().min_w(20).h(18).px(5).flex().items_center().justify_center().rounded(9).bg(t.raised).text_size(11).font_medium()
@@ -110,6 +219,16 @@ export default class Asana extends View {
     const t = theme(), followed = Object.values(boards()).sort((a, b) => a.name.localeCompare(b.name)), who = shared(ME);
     const saved = shared(TOKEN)?.at, now = JSON.stringify(Object.keys(boards()).sort());
     if (!checking() && ((saved && saved !== this.saved) || (now !== this.asked && !this.error?.setup))) { this.saved = saved; this.refresh(cx, true); }
+    const asked = shared(DO);
+    if (!checking() && asked?.at && asked.at !== this.did) { this.did = asked.at; this.act(asked, cx); }
+    if (!checking() && !this.loading && !this.error) this.match(cx);
+    const waiting = shared(PENDING) ?? [];
+    // A toast for each change that starts waiting, said once.
+    const fresh = waiting.filter((c) => !(this.told ??= new Set(waiting.filter((c) => c.at < (this.since ??= Date.now())).map((c) => c.id))).has(c.id));
+    if (!checking() && fresh.length) {
+      for (const c of fresh) this.told.add(c.id);
+      cx.spawn(async () => { for (const c of fresh) notify({ title: "Asana change waiting for your approval", body: changeText(c), action: { name: "layout.show", args: { id: "tasks" } } }); });
+    }
     const button = (id, name, label, action, on = false) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6)
       .text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(label).on_click(action)
       .child(name === "spinner" ? svg("mods/workspace-chrome/spinner.svg").size(13).spin(900) : icon(name, 13));
@@ -143,6 +262,16 @@ export default class Asana extends View {
     } else {
       body = v_flex().id("tasks-list").flex_1().min_h(0).px(6).pb(8).gap(1).overflow_y_scrollbar()
         .children((this.problems ?? []).map((text) => div().flex_none().px(10).pt(6).text_size(11.5).text_color(t.blocked).child(text)))
+        // Nothing is written to Asana until its change is approved here.
+        .when(waiting.length > 0, (el) => el.child(div().flex_none().px(10).pt(10).pb(4).text_size(11).text_color(t.ansi3).child("Waiting for your approval"))
+          .children(waiting.map((change) => v_flex().id(`change-${change.id}`).flex_none().mx(4).mb(4).px(8).py(7).gap(6).rounded(8).bg(t.background).border_1().border_color(t.border)
+            .child(div().text_size(12).child(changeText(change)))
+            .when(this.failed?.id === change.id, (row) => row.child(div().text_size(11.5).text_color(t.blocked).child(this.failed.message)))
+            .child(h_flex().gap(6)
+              .child(h_flex().id(`approve-${change.id}`).h(24).px(9).flex_none().items_center().rounded(6).bg(t.solid).text_color(t.solid_foreground).text_size(11.5).font_medium().cursor_pointer()
+                .hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.approve(change, cx)).child(this.applying === change.id ? "Updating…" : "Approve change"))
+              .child(h_flex().id(`discard-${change.id}`).h(24).px(9).flex_none().items_center().rounded(6).border_1().border_color(t.border).text_color(t.muted).text_size(11.5).cursor_pointer()
+                .hover((s) => s.text_color(t.foreground)).on_click(() => setShared(PENDING, (shared(PENDING) ?? []).filter((c) => c.id !== change.id))).child("Discard"))))))
         .children(followed.flatMap((board) => {
           const mine = tasksFor(this.tasks[board.gid] ?? [], board, who?.gid, this.all);
           const points = mine.reduce((sum, task) => sum + (rowOf(task, board).points ?? 0), 0);
@@ -236,9 +365,9 @@ export default class Asana extends View {
       try {
         const [sections, fields] = await Promise.all([readSections(gid), readFields(gid).catch(() => [])]);
         this.detail[gid] = { sections, fields };
-        // A followed board that has no fields chosen yet gets the guess.
-        const board = boards()[gid];
-        if (board && !board.fields) this.put(gid, { fields: detectFields(fields) });
+        // A followed board keeps what it can be set to (its sections and choice fields), and gets the guess of its fields when none is chosen yet.
+        const board = boards()[gid], options = { sections, enums: fields.filter((f) => f.kind === "enum") };
+        if (board) this.put(gid, { options, ...(board.fields ? {} : { fields: detectFields(fields) }) });
       } catch (e) {
         this.detail[gid] = { error: String(e?.message ?? e) };
       }
@@ -258,8 +387,8 @@ export default class Asana extends View {
       const { [project.gid]: _gone, ...rest } = all;
       setShared(BOARDS, rest);
     } else {
-      const known = this.detail[project.gid]?.fields;
-      setShared(BOARDS, { ...all, [project.gid]: { gid: project.gid, name: project.name, repos: [], sprint: { kind: "all" }, ...(known ? { fields: detectFields(known) } : {}) } });
+      const info = this.detail[project.gid], known = info?.fields;
+      setShared(BOARDS, { ...all, [project.gid]: { gid: project.gid, name: project.name, repos: [], sprint: { kind: "all" }, ...(known ? { fields: detectFields(known), options: { sections: info.sections, enums: known.filter((f) => f.kind === "enum") } } : {}) } });
     }
     this.chosen = project.gid;
     this.loadBoard(project.gid, cx);
@@ -342,6 +471,8 @@ export default class Asana extends View {
     const p = props() ?? {};
     if (p.token) return this.tokenDialog();
     if (p.setup) return this.setupDialog(cx);
+    if (p.menu) return renderMenu(this);
+    if (p.start) return renderStart(this);
     return this.column(cx);
   }
 }

@@ -76,3 +76,46 @@ export const toneOf = (color) => TONES[color] ?? "muted";
 
 // A number of points as people write it: 3, 0.5, never 3.0.
 export const pointsText = (n) => (n === null || n === undefined ? "" : String(Math.round(n * 100) / 100));
+
+// A branch name from a task's name: lower case words joined by dashes, at most 48 characters.
+export function branchFor(name) {
+  const words = (name ?? "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return words.length <= 48 ? words : words.slice(0, 48).replace(/-[^-]*$/, "") || words.slice(0, 48);
+}
+
+// What a task's status can be set to on a board: [{ name, color, op }], `op` being the
+// change to ask of Asana ({ kind: "field", field, option } or { kind: "section", section }).
+// `board.options` is what the board had when it was set up: { sections, enums }.
+export function statusChoices(board) {
+  const status = board.fields?.status, known = board.options ?? { sections: [], enums: [] };
+  if (!status || status === "sections") return known.sections.map((s) => ({ name: s.name, color: null, op: { kind: "section", section: s.gid } }));
+  return (known.enums.find((f) => f.gid === status)?.options ?? []).map((o) => ({ name: o.name, color: o.color, op: { kind: "field", field: status, option: o.gid } }));
+}
+
+// The choice that means work has begun, for a task that is started; null when none reads like it.
+export const startChoice = (choices) => choices.find((c) => /in[ -]?progress|doing|started|working|wip|in[ -]?dev/i.test(c.name)) ?? null;
+
+// A task tied to a branch: { task, board, project, branch }. The tasks a space
+// is on are the links of its project and branch.
+export const linksFor = (links, project, branch) => (links ?? []).filter((l) => l.project === project && l.branch === branch);
+
+// The project a checkout belongs to: the first folder under the projects root
+// of its repository (`common`: git's common dir, the main checkout's .git, so
+// a worktree anywhere belongs to its repo's project). null outside the root.
+export function projectOf(common, root) {
+  if (!common || !root || !common.startsWith(`${root}/`)) return null;
+  return common.slice(root.length + 1).split("/")[0] || null;
+}
+
+// What is put before Claude when a task is started (or brought to it): the
+// task, and that it is talked through before anything is written.
+export function taskPrompt(task, board, starting = true) {
+  const at = rowOf(task, board);
+  const facts = [at.points !== null ? `${pointsText(at.points)} story points` : null, at.priority ? `priority ${at.priority.name}` : null, task.due ? `due ${task.due}` : null].filter(Boolean).join(", ");
+  const head = starting ? `We are starting this task from the board "${board.name}", on this branch, which was just made for it.` : `This is a task from the board "${board.name}" that I want us to look at here.`;
+  return `${head}\n\n${task.name}${facts ? ` (${facts})` : ""}\n${task.url ?? ""}\n\n${task.notes.trim() || "(It has no description.)"}\n\n`
+    + "Don't write anything yet. Read what it touches in the codebase, then tell me how you understand it, what is unclear, and how you would approach it (the options, if there are several). Wait for me before implementing. Do not commit or push.";
+}
+
+// A waiting change, in words: "Fix login: status → In progress".
+export const changeText = (change) => `${change.name}: status → ${change.to}`;

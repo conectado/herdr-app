@@ -644,7 +644,7 @@ export default class Projects extends View {
 
   // A project with its spaces and its worktrees under it.
   rows(project, list, t) {
-    const all = panes(), titles = this.titles ?? new Map(), pulls = shared(PULLS) ?? {};
+    const all = panes(), titles = this.titles ?? new Map(), pulls = shared(PULLS) ?? {}, tasks = shared("asana.spaces") ?? {};
     // A name, then what its session is about, dimmer and first to give way.
     const named = (name, title, strong = false) => [
       div().flex_shrink_0().max_w(170).truncate().when(strong, (el) => el.font_medium()).child(name),
@@ -681,6 +681,10 @@ export default class Projects extends View {
         // The pull request this checkout is on, as the review mod found it: red when its checks fail.
         .when(Boolean(pulls[space.id]), (el) => el.child(div().flex_none().text_size(11).text_color(pulls[space.id].ci === "failure" ? t.ansi1 : t.dim)
           .child(pulls[space.id].key ? `#${pulls[space.id].number}` : `${pulls[space.id].pending.length} PRs`)))
+        // The Asana tasks tied to its branch, as the asana mod found them.
+        .when(Boolean(tasks[space.id]), (el) => el.child(h_flex().flex_none().gap(3).items_center().text_size(11).text_color(t.dim)
+          .tooltip((tasks[space.id] ?? []).map((task) => `${task.name}${task.status ? ` (${task.status})` : ""}`).join("\n"))
+          .child(svg("mods/asana/asana.svg").size(11)).when((tasks[space.id] ?? []).length > 1, (chip) => chip.child(String(tasks[space.id].length)))))
         .when(Boolean(space.status), (el) => el.child(div().size(6).rounded(3).flex_none().bg(t[space.status] ?? t.idle)));
     })];
   }

@@ -57,6 +57,24 @@ Bun.serve({
     const project = /^\/projects\/(\w+)\/(sections|custom_field_settings)$/.exec(path);
     if (project?.[2] === "sections") return data(sections[project[1]] ?? []);
     if (project?.[2] === "custom_field_settings") return data(project[1] === "B1" ? fields : []);
+    // The two writes: a status field's choice, and a move to a section. Both change what the next read says.
+    const put = request.method === "PUT" && /^\/tasks\/(\w+)$/.exec(path), move = request.method === "POST" && /^\/sections\/(\w+)\/addTask$/.exec(path);
+    if (put) {
+      const body = (await request.json()) as { data: { custom_fields: Record<string, string> } }, found = tasks.find((t) => t.gid === put[1]);
+      for (const [field, value] of Object.entries(body.data.custom_fields)) {
+        const at = found?.custom_fields.find((f) => f.gid === field) as any;
+        if (at) at.enum_value = [...status, ...priority, ...sprint].find((o) => o.gid === value) ?? null;
+      }
+      console.log(`PUT ${path} ${JSON.stringify(body.data)}`);
+      return data(found ?? {});
+    }
+    if (move) {
+      const body = (await request.json()) as { data: { task: string } }, found = tasks.find((t) => t.gid === body.data.task);
+      const section = Object.values(sections).flat().find((s) => s.gid === move[1]);
+      if (found && section) found.memberships[0].section = section;
+      console.log(`POST ${path} ${JSON.stringify(body.data)}`);
+      return data({});
+    }
     if (path === "/tasks") return data(tasks.filter((t) => t.memberships[0].project.gid === url.searchParams.get("project")));
     return Response.json({ errors: [{ message: "Not Found" }] }, { status: 404 });
   },

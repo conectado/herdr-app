@@ -97,3 +97,12 @@ const TASK = ["gid", "name", "permalink_url", "notes", "due_on", "assignee.gid",
 export async function tasks(project) {
   return (await list("/tasks", { project, completed_since: "now", opt_fields: TASK })).map(shapeTask).filter(Boolean);
 }
+
+// The one kind of thing written to Asana: a task's status, as a field's choice
+// or as the section it sits in. Only ever called for a change the person approved.
+export async function applyStatus(task, op) {
+  const to = await access();
+  if (!to) throw new AsanaError("No token yet.", true);
+  if (op.kind === "section") await call(to, `/sections/${op.section}/addTask`, { method: "POST", body: JSON.stringify({ data: { task } }) });
+  else await call(to, `/tasks/${task}`, { method: "PUT", body: JSON.stringify({ data: { custom_fields: { [op.field]: op.option } } }) });
+}

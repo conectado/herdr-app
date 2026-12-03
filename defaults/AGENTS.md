@@ -334,6 +334,24 @@ be the board's sections instead). Herdr guesses the fields by name. This
 is kept in shared `"asana.boards"`, and who the token is in `"asana.me"`.
 It asks again every five minutes while the column shows.
 
+Click a task to start it: a dialog asks which of the board's repos (when
+it has several) and the branch name (from the task's name), a worktree is
+made under `<worktrees.directory>` as the Projects column makes them, and
+Claude Code starts there with the task (name, points, priority, link and
+description), told to read, say how it understands it and wait before
+implementing. The task is then tied to that project and branch (shared
+`"asana.links"`): its row shows them, a click goes to the space on that
+branch, and that space's row in Projects carries a task mark (the asana
+mod says which tasks each space is on in `"asana.spaces"`). Right-click a
+task for Start or Go to its space, Link to or Unlink from the shown
+space's branch, Bring to Claude here (the task sent to that space's
+session), a status to set, and Open in Asana. Herdr never writes to Asana
+on its own: a status chosen in the menu, and the move to in progress when
+a task is started, only join Waiting for your approval at the top of the
+column (`"asana.pending"`), with a toast; Approve change makes that one
+change (the status field's choice, or the task's section where the
+board's sections are the status), Discard drops it.
+
 A new tab running Claude Code gets a console: a shell in a narrow pane to
 its right (about a third of the tab, at least 320 px), named Console, with
 the keyboard left in the session. It is a pane like any other: drag its

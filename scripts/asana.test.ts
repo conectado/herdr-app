@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { detectFields, inSprint, pointsText, rowOf, shapeFields, shapeTask, tasksFor, toneOf } from "../defaults/mods/asana/shape.js";
+import { branchFor, changeText, linksFor, projectOf, startChoice, statusChoices, taskPrompt, detectFields, inSprint, pointsText, rowOf, shapeFields, shapeTask, tasksFor, toneOf } from "../defaults/mods/asana/shape.js";
 
 const settings = [
   { custom_field: { gid: "F1", name: "Story Points", resource_subtype: "number" } },
@@ -60,4 +60,39 @@ test("a row shows points, priority and status from the board's chosen fields", (
   expect(pointsText(3)).toBe("3");
   expect(pointsText(0.5)).toBe("0.5");
   expect(pointsText(null)).toBe("");
+});
+
+test("starting a task: its branch name, the status that means begun, and the prompt", () => {
+  expect(branchFor("Fix the login timeout on slow networks!")).toBe("fix-the-login-timeout-on-slow-networks");
+  expect(branchFor("Árbol: réplica (v2)")).toBe("arbol-replica-v2");
+  expect(branchFor("a".repeat(30) + " " + "b".repeat(30)).length).toBeLessThanOrEqual(48);
+  expect(branchFor("")).toBe("");
+  const board = { gid: "B", name: "Client apps", fields: { points: "F1", priority: "F2", status: "F3" },
+    options: { sections: [{ gid: "SEC1", name: "Backlog" }, { gid: "SEC2", name: "Doing" }], enums: [{ gid: "F3", name: "Status", options: [{ gid: "S1", name: "To do", color: "none" }, { gid: "S2", name: "In Progress", color: "yellow" }] }] } };
+  expect(statusChoices(board)).toEqual([{ name: "To do", color: "none", op: { kind: "field", field: "F3", option: "S1" } }, { name: "In Progress", color: "yellow", op: { kind: "field", field: "F3", option: "S2" } }]);
+  expect(startChoice(statusChoices(board))!.op).toEqual({ kind: "field", field: "F3", option: "S2" });
+  const bySection = { ...board, fields: { ...board.fields, status: "sections" } };
+  expect(statusChoices(bySection).map((c) => c.op)).toEqual([{ kind: "section", section: "SEC1" }, { kind: "section", section: "SEC2" }]);
+  expect(startChoice(statusChoices(bySection))!.name).toBe("Doing");
+  expect(startChoice([{ name: "Later", color: null, op: {} }])).toBeNull();
+  expect(statusChoices({ gid: "B", fields: { status: "F9" } })).toEqual([]);
+
+  const prompt = taskPrompt(shapeTask(node())!, board);
+  expect(prompt).toContain("Fix login (5 story points, priority High, due 2026-12-10)");
+  expect(prompt).toContain("https://app.asana.com/1/9/project/B/task/T1");
+  expect(prompt).toContain("It times out.");
+  expect(prompt).toContain("Wait for me before implementing");
+  expect(taskPrompt(shapeTask({ gid: "T", name: "Bare" })!, board, false)).toContain("(It has no description.)");
+  expect(changeText({ name: "Fix login", to: "In Progress" })).toBe("Fix login: status → In Progress");
+});
+
+test("a task is tied to a project's branch, and a checkout to its repository's project", () => {
+  const links = [{ task: "T1", board: "B", project: "alpha", branch: "fix-login" }, { task: "T2", board: "B", project: "alpha", branch: "fix-login" }, { task: "T3", board: "B", project: "beta", branch: "fix-login" }];
+  expect(linksFor(links, "alpha", "fix-login").map((l) => l.task)).toEqual(["T1", "T2"]);
+  expect(linksFor(links, "alpha", "main")).toEqual([]);
+  expect(linksFor(undefined, "alpha", "main")).toEqual([]);
+  expect(projectOf("/home/me/repos/alpha/.git", "/home/me/repos")).toBe("alpha");
+  expect(projectOf("/home/me/repos/multi/a/.git", "/home/me/repos")).toBe("multi");
+  expect(projectOf("/elsewhere/alpha/.git", "/home/me/repos")).toBeNull();
+  expect(projectOf(null, "/home/me/repos")).toBeNull();
 });
