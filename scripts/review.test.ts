@@ -227,3 +227,9 @@ test("a side answer is read off Claude Code's screen and its wrapped lines joine
   expect(parseAside("❯ \n  auto mode on", "END-7")).toBeNull();
   expect(parseAside("    /btw q\n\n    Esc to close", "END-7")).toBeNull();
 });
+
+test("an answer that landed in the transcript is still found by its mark", () => {
+  const screen = ["❯ /btw Draft my reply… Then a last line saying only END-9", "", "● Took the first option: the guidance now states its cost.", "", "  - §12.5: the bullet says so.", "", "  END-9", "", "✻ Churned for 3s", "❯ "].join("\n");
+  expect(parseAside(screen, "END-9")).toEqual({ done: true, text: "Took the first option: the guidance now states its cost.\n\n- §12.5: the bullet says so." });
+  expect(parseAside(screen, "END-0")).toBeNull();
+});

@@ -365,7 +365,13 @@ export function orderThreads(threads, rank) {
 export function parseAside(screen, mark) {
   const lines = (screen ?? "").split("\n").filter((line) => !line.startsWith("[hc]"));
   const foot = lines.findLastIndex((line) => line.includes("Esc to close"));
-  if (foot < 0) return null;
+  // No panel: if the question went in as a message after all, its answer is in the transcript, ending in the mark.
+  if (foot < 0) {
+    const end = lines.findLastIndex((line) => line.trim() === mark), start = end < 0 ? -1 : lines.slice(0, end).findLastIndex((line) => line.startsWith("● "));
+    if (start < 0) return null;
+    const text = lines.slice(start, end).map((line, i) => (i ? line.replace(/^  /, "") : line.slice(2)).trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    return text ? { text, done: true } : null;
+  }
   let top = foot;
   while (top > 0 && (lines[top - 1].trim() === "" || lines[top - 1].startsWith("      "))) top--;
   const body = lines.slice(top, foot).map((line) => line.slice(6).trimEnd());

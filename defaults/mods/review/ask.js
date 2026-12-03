@@ -45,9 +45,14 @@ Write what I would post as the next comment: short and plain, in the first perso
 // tools. The question is typed into the session's terminal and the answer
 // read off its screen, then its panel is closed. Rejects when the session
 // can't take it (a dialog is up, the person is typing) or says nothing in time.
+// Claude Code takes a long pasted line as a message, not as a command: past
+// this many characters a `/btw` would start a turn in the session instead.
+export const ASIDE_LIMIT = 600;
+
 export async function aside(address, question) {
   const mark = `END-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
-  const line = `${question.replace(/\s*\n\s*/g, " ⏎ ")} End your answer with a line that says only ${mark}`;
+  const line = `${question.replace(/\s*\n\s*/g, " ")} Then a last line saying only ${mark}`;
+  if (line.length + 5 > ASIDE_LIMIT) throw new Error("The question is too long for a side question.");
   const sent = await hc(["send", address, `/btw ${line}`]);
   if (sent.code !== 0) {
     let why = sent.stderr.trim() || sent.stdout.trim();
@@ -71,9 +76,13 @@ export async function aside(address, question) {
   throw new Error("The session didn't answer in time.");
 }
 
-// The same reply asked of the session that worked on the thread: it knows what was decided and why.
+// The same reply asked of the session that worked on the thread: it knows what
+// was decided and why, so the thread is only named, not quoted in full. Kept
+// short on purpose: see ASIDE_LIMIT.
 export function replyAside(thread, commit) {
-  const talk = thread.comments.map((c) => `${c.author}: ${c.body.trim().slice(0, 600)}`).join(" ⏎ ");
-  return `Draft my reply on the review thread on ${thread.path}${thread.line ? `:${thread.line}` : ""} that we worked on (${talk.slice(0, 1800)}).${commit ? ` It was answered by commit ${commit}, which is pushed.` : ""} `
-    + "Write what I would post as the next comment, from what we did and decided here: short and plain, first person, what changed or why the comment does not hold, with the specifics a reviewer needs. No greeting, thanks or sign-off, no mention of AI. GitHub Markdown, under 150 words. Answer with only the reply.";
+  const first = thread.comments[0], said = first.body.replace(/[*`_>#]+/g, "").replace(/\s+/g, " ").trim();
+  const rest = `${commit ? ` It was answered by commit ${commit}, which is pushed.` : ""} From what we did and decided here: short, plain, first person; what changed, or why the comment does not hold, with the specifics a reviewer needs. No greeting or sign-off, no mention of AI. Markdown, under 150 words. Only the reply.`;
+  const head = `Draft my reply on the review thread on ${thread.path.split("/").at(-1)}${thread.line ? `:${thread.line}` : ""} we worked on (${first.author}: "`;
+  const room = Math.max(0, ASIDE_LIMIT - 90 - head.length - rest.length);
+  return `${head}${said.slice(0, room)}${said.length > room ? "…" : ""}").${rest}`;
 }
