@@ -176,7 +176,7 @@ const byState = (a, b) => ORDER[a.state] - ORDER[b.state] || a.name.localeCompar
 
 // One pull request in full, for the panel: the list's fields, and
 //   checks: [{ id, name, state, url, summary }], failing first (a name once: its last run),
-//   threads: [{ id, resolved, outdated, path, line, hunk, comments: [{ author, body, at, url }] }], unresolved first,
+//   threads: [{ id, resolved, outdated, path, line, hunk, commit (the one the hunk is of), comments: [{ author, body, at, url }] }], unresolved first,
 //   reviews: [{ author, state, body, at }], the ones that say something, newest first.
 export function shapeDetail(node, login) {
   const pull = shapePull(node, login);
@@ -188,7 +188,7 @@ export function shapeDetail(node, login) {
   }
   const threads = (node.reviewThreads?.nodes ?? []).filter((t) => t?.comments?.nodes?.length).map((t) => ({
     id: t.id, resolved: Boolean(t.isResolved), outdated: Boolean(t.isOutdated), path: t.path ?? "", line: t.line ?? t.originalLine ?? null,
-    hunk: t.comments.nodes[0].diffHunk ?? "",
+    hunk: t.comments.nodes[0].diffHunk ?? "", commit: t.comments.nodes[0].originalCommit?.oid ?? null,
     comments: t.comments.nodes.map((c) => ({ author: c.author?.login ?? "ghost", body: cleanBody(c.body), prompt: cleanBody(c.body, true), at: c.createdAt ?? null, url: c.url ?? null })),
   })).sort((a, b) => Number(a.resolved) - Number(b.resolved));
   const reviews = (node.reviews?.nodes ?? []).filter((r) => r && (r.body?.trim() || ["APPROVED", "CHANGES_REQUESTED"].includes(r.state)))
@@ -392,4 +392,57 @@ export function parseAside(screen, mark) {
     else out.push({ text: line, fenced: fenced && !fence, fence });
   }
   return { text: out.map((row) => row.text).join("\n").replace(/\n{3,}/g, "\n\n").trim(), done };
+}
+
+// What difftastic (`difft`) says changed in a file, read from its JSON:
+// { language, lhs, rhs }, each side a Map of 0-based line number to the changed
+// spans as [start, end) byte offsets. null when it has nothing better than
+// lines to say (plain text, a file it could not parse). As in the changes mod.
+export function structureOf(json) {
+  let file;
+  try { file = JSON.parse(json); } catch { return null; }
+  if (file?.status !== "changed" || !Array.isArray(file.chunks) || file.language === "Text") return null;
+  const lhs = new Map(), rhs = new Map();
+  for (const chunk of file.chunks) for (const line of chunk) for (const [side, into] of [[line.lhs, lhs], [line.rhs, rhs]]) {
+    if (side) into.set(side.line_number, [...(into.get(side.line_number) ?? []), ...(side.changes ?? []).map((c) => [c.start, c.end])]);
+  }
+  return { language: file.language ?? "", lhs, rhs };
+}
+
+// A line as it is drawn (tabs padded to 4-column stops), with difftastic's
+// spans as columns of it; spans with only blanks between them are joined.
+export function markLine(raw, spans = []) {
+  const at = new Map();
+  let text = "", bytes = 0;
+  for (const ch of raw) {
+    at.set(bytes, text.length);
+    text += ch === "\t" ? " ".repeat(4 - text.length % 4) : ch;
+    const code = ch.codePointAt(0);
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  at.set(bytes, text.length);
+  const marks = [];
+  for (const [from, to] of [...spans].sort((a, b) => a[0] - b[0])) {
+    const start = at.get(from), end = at.get(to), last = marks.at(-1);
+    if (start === undefined || end === undefined || end <= start) continue;
+    if (last && start >= last[0] && !text.slice(last[1], start).trim()) last[1] = Math.max(last[1], end);
+    else marks.push([start, end]);
+  }
+  return { text: text || " ", marks };
+}
+
+// A review thread's diff hunk as rows: [{ kind: "@" | "+" | "-" | " ", text, marks?, quiet? }].
+// With difftastic's `structure` of the same file and commits, a changed line
+// carries the spans that changed, or is `quiet` when only its layout did.
+export function hunkRows(hunk, structure = null) {
+  let old = 0, next = 0;
+  return (hunk ?? "").split("\n").map((line) => {
+    const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
+    if (match) { old = +match[1]; next = +match[2]; return { kind: "@", text: line }; }
+    const kind = line[0] === "+" || line[0] === "-" ? line[0] : " ", raw = line.slice(1);
+    if (kind === " ") { old++; next++; return { kind, text: markLine(raw).text }; }
+    const number = kind === "-" ? old++ : next++, spans = structure && (kind === "-" ? structure.lhs : structure.rhs).get(number - 1);
+    if (!structure) return { kind, text: markLine(raw).text };
+    return spans ? { kind, ...markLine(raw, spans) } : { kind, text: markLine(raw).text, quiet: true };
+  });
 }

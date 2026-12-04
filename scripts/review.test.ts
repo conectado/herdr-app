@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { parseAside, stageOf, commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
+import { hunkRows, markLine, structureOf } from "../defaults/mods/review/shape.js";
 
 const node = (over: Record<string, unknown> = {}) => ({
   number: 7, title: "Fix it", url: "https://github.com/Acme/app/pull/7", isDraft: false, updatedAt: "2026-12-01T10:00:00Z",
@@ -232,4 +233,21 @@ test("an answer that landed in the transcript is still found by its mark", () =>
   const screen = ["❯ /btw Draft my reply… Then a last line saying only END-9", "", "● Took the first option: the guidance now states its cost.", "", "  - §12.5: the bullet says so.", "", "  END-9", "", "✻ Churned for 3s", "❯ "].join("\n");
   expect(parseAside(screen, "END-9")).toEqual({ done: true, text: "Took the first option: the guidance now states its cost.\n\n- §12.5: the bullet says so." });
   expect(parseAside(screen, "END-0")).toBeNull();
+});
+
+test("a thread's hunk takes difftastic's spans by the hunk's own line numbers", () => {
+  const json = JSON.stringify({ language: "Rust", status: "changed", chunks: [[
+    { lhs: { line_number: 10, changes: [{ start: 12, end: 13 }] }, rhs: { line_number: 11, changes: [{ start: 12, end: 13 }] } },
+  ]] });
+  const hunk = "@@ -10,3 +11,3 @@ fn main() {\n ctx\n-    let x = 1;\n-\told();\n+    let x = 2;\n+\tnew();";
+  const rows = hunkRows(hunk, structureOf(json));
+  expect(rows[0]).toEqual({ kind: "@", text: "@@ -10,3 +11,3 @@ fn main() {" });
+  expect(rows[1]).toEqual({ kind: " ", text: "ctx" });
+  expect(rows[2]).toEqual({ kind: "-", text: "    let x = 1;", marks: [[12, 13]] });
+  expect(rows[3]).toEqual({ kind: "-", text: "    old();", quiet: true });
+  expect(rows[4]).toEqual({ kind: "+", text: "    let x = 2;", marks: [[12, 13]] });
+  // Without difftastic (not installed, plain text, the commit not here) the rows are plain.
+  expect(hunkRows(hunk)[2]).toEqual({ kind: "-", text: "    let x = 1;" });
+  expect(structureOf(JSON.stringify({ language: "Text", status: "changed", chunks: [] }))).toBeNull();
+  expect(markLine("a\tb é y", [[7, 8]])).toEqual({ text: "a   b é y", marks: [[8, 9]] });
 });

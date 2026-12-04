@@ -5,7 +5,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { spaces, panes, agents, layout, hc, exec, run, openOverlay, theme, shared, setShared, window, notify, knownAgents, checking, settings } from "herdr";
 import { pull as readPull, jobLog } from "./github.js";
-import { commitsOf, fixPrompt, orderThreads, parseRank, rankPrompt, stageOf, TRAILER } from "./shape.js";
+import { commitsOf, fixPrompt, hunkRows, orderThreads, parseRank, rankPrompt, stageOf, structureOf, TRAILER } from "./shape.js";
 import { ask } from "./ask.js";
 import { inCheckout } from "./git.js";
 
@@ -33,6 +33,7 @@ function showing() {
 export function initPanel(view, cx) {
   view.detail = null;
   view.logs = {};
+  view.structures = {};
   view.argv = ["claude"];
   if (checking()) return;
   knownAgents().then((list) => { view.argv = list.find((a) => a.key === "claude")?.run ?? ["claude"]; }, () => {});
@@ -152,6 +153,27 @@ function load(view, on, cx, quiet = false, rendering = false) {
     view.detailLoading = false;
     view.loadedAt = Date.now();
     cx.notify();
+  });
+}
+
+// A thread's file as difftastic sees it, between the pull's base and the commit
+// the thread's hunk is of: asked once per thread, of the checkout, when `difft`
+// is installed and the commit is there. view.structures[id] is { loading } | { structure } (null: the plain hunk).
+// Called while rendering, so it only notifies once something was waited for.
+function readStructure(view, on, pr, th, cx) {
+  if (view.structures[th.id] || checking()) return;
+  view.structures[th.id] = { loading: true };
+  if (!on.folder || !th.commit || !pr.base || view.plain) { view.structures[th.id] = { structure: null }; return; }
+  cx.spawn(async (cx) => {
+    let structure = null;
+    try {
+      const r = await exec("env", ["DFT_UNSTABLE=yes", "git", "--no-optional-locks", "-c", "diff.external=difft --display json", "diff", `origin/${pr.base}...${th.commit}`, "--ext-diff", "--no-textconv", "--", th.path], { cwd: on.folder, timeout: 10000 });
+      if (r.code === 0) structure = structureOf(r.stdout);
+      // No difft here: not asked again until the app restarts.
+      else if (/difft/.test(r.stderr) && /not found|No such file|cannot run/i.test(r.stderr)) view.plain = true;
+    } catch {}
+    view.structures[th.id] = { structure };
+    if (structure) cx.notify();
   });
 }
 
@@ -278,11 +300,25 @@ export function renderPanel(view, cx) {
     .child(act(`${id}-discuss`, "Discuss", "Bring this to the space's session: it explains the context and proposes, and changes nothing until you say", item, "discuss", true))
     .child(act(`${id}-auto`, "Auto-fix", "Have the space's session resolve this by itself (nothing is pushed)", item, "fix", false));
   // The code a thread is on: the end of its diff hunk, where the comment sits.
-  const hunkView = (th, id) => v_flex().id(`hunk-${id}`).py(5).rounded(6).bg(t.background).border_1().border_color(t.border).overflow_hidden()
+  // With difftastic, only what changed on a line is lit and a line whose layout alone changed is dimmed.
+  const hunkLine = (row) => {
+    const tone = row.kind === "+" ? t.ansi2 : row.kind === "-" ? t.ansi1 : null, sign = row.kind === "@" ? "" : row.kind;
+    if (!row.marks && !row.quiet) return div().px(8).whitespace_nowrap().overflow_hidden().text_color(tone ?? (row.kind === "@" ? t.dim : t.muted)).child(`${sign}${row.text}`);
+    const parts = [div().flex_none().text_color(row.quiet ? t.dim : tone).child(sign)];
+    let from = 0;
+    for (const [start, end] of row.marks ?? []) {
+      if (start > from) parts.push(div().flex_none().child(row.text.slice(from, start)));
+      parts.push(div().flex_none().rounded(3).bg(tone + "50").text_color(t.foreground).child(row.text.slice(start, end)));
+      from = end;
+    }
+    if (from < row.text.length) parts.push(div().flex_none().child(row.text.slice(from)));
+    return h_flex().px(8).overflow_hidden().text_color(row.quiet ? t.dim : t.muted).when(!row.quiet, (el) => el.bg(tone + "12")).children(parts);
+  };
+  const hunkView = (th, id) => { readStructure(view, on, pr, th, cx); const structure = view.structures[th.id]?.structure ?? null; return v_flex().id(`hunk-${id}`).py(5).rounded(6).bg(t.background).border_1().border_color(t.border).overflow_hidden()
     .font_family(settings().font_family ?? "JetBrains Mono").text_size(11)
-    .child(div().px(8).pb(3).text_color(t.dim).truncate().child(`${th.path}${th.line ? `:${th.line}` : ""}`))
-    .children(th.hunk.split("\n").slice(-9).map((line) => div().px(8).whitespace_nowrap().overflow_hidden()
-      .text_color(line.startsWith("+") ? t.ansi2 : line.startsWith("-") ? t.ansi1 : line.startsWith("@@") ? t.dim : t.muted).child(line.replace(/\t/g, "    ") || " ")));
+    .child(h_flex().px(8).pb(3).gap(8).text_color(t.dim).child(div().flex_1().min_w(0).truncate().child(`${th.path}${th.line ? `:${th.line}` : ""}`))
+      .when(Boolean(structure), (el) => el.child(div().flex_none().text_size(10).child(`difftastic · ${structure.language}`))))
+    .children(hunkRows(th.hunk, structure).slice(-9).map(hunkLine)); };
 
   const check = (c) => {
     const id = `check-${pr.number}-${c.id}`, isOpen = open[id] ?? false, failed = c.state === "failure" && Boolean(c.job), log = failed ? view.logs[c.job] : null;

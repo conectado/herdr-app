@@ -274,7 +274,9 @@ The Review button in the tab bar shows the shown space's pull request
 beside its panes (the `review` mod, `{ "view": "panel" }`, a third child
 of `panel-body`): its title, state and branches, then folds for Checks
 (failing first; open one for its summary and link), Unresolved and
-Resolved review threads (open one for its comments) and Reviews. It asks
+Resolved review threads (open one for its comments and the code it is
+on: with difftastic installed and the commit in the checkout, only what
+changed on a line is lit, as in Changes) and Reviews. It asks
 GitHub when the space changes, every minute while it shows, and with its
 button. A fine-grained token reads a commit's overall state but not its
 check runs, so the checks are then the jobs of its Actions runs; a failed

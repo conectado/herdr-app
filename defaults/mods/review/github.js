@@ -126,7 +126,7 @@ const DETAIL = `query($owner: String!, $name: String!, $number: Int!) {
       ... on StatusContext { context state targetUrl description }
     } } } } } }
     reviewThreads(first: 100) { nodes { id isResolved isOutdated path line originalLine
-      comments(first: 50) { nodes { author { login } body createdAt url diffHunk } } } }
+      comments(first: 50) { nodes { author { login } body createdAt url diffHunk originalCommit { oid } } } } }
     reviews(last: 40) { nodes { author { login } state body submittedAt } }
   } }
 }`;
