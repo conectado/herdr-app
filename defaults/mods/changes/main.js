@@ -74,15 +74,61 @@ const rowHeight = size => Math.ceil(size * 1.8), charWidth = size => size * 0.64
 // Text draws a tab as nothing: pad each to the next 4-column stop.
 const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
 
-// Numbers each diff line once, so a frame only draws the rows on screen.
-function diffRows(lines) {
+// What difftastic (`difft`, when installed) says changed in a file, read from
+// its JSON: { language, lhs, rhs }, each side a Map of 0-based line number to
+// the changed spans as [start, end) byte offsets. null when it has nothing
+// better than lines to say (plain text, a file it could not parse).
+function structureOf(json) {
+  let file;
+  try { file = JSON.parse(json); } catch { return null; }
+  if (file?.status !== "changed" || !Array.isArray(file.chunks) || file.language === "Text") return null;
+  const lhs = new Map(), rhs = new Map();
+  for (const chunk of file.chunks) for (const line of chunk) for (const [side, into] of [[line.lhs, lhs], [line.rhs, rhs]]) {
+    if (side) into.set(side.line_number, [...(into.get(side.line_number) ?? []), ...(side.changes ?? []).map((c) => [c.start, c.end])]);
+  }
+  return { language: file.language ?? "", lhs, rhs };
+}
+
+// A changed line as it is drawn, with difftastic's spans as columns of it:
+// tabs padded to 4-column stops (as untab does), byte offsets turned into
+// positions, and spans with only blanks between them joined.
+function markLine(raw, spans) {
+  const at = new Map();
+  let text = "", bytes = 0;
+  for (const ch of raw) {
+    at.set(bytes, text.length);
+    text += ch === "\t" ? " ".repeat(4 - text.length % 4) : ch;
+    const code = ch.codePointAt(0);
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  at.set(bytes, text.length);
+  const marks = [];
+  for (const [from, to] of [...spans].sort((a, b) => a[0] - b[0])) {
+    const start = at.get(from), end = at.get(to), last = marks.at(-1);
+    if (start === undefined || end === undefined || end <= start) continue;
+    if (last && start >= last[0] && !text.slice(last[1], start).trim()) last[1] = Math.max(last[1], end);
+    else marks.push([start, end]);
+  }
+  return { text: text || " ", marks };
+}
+
+// Numbers each diff line once, so a frame only draws the rows on screen. With
+// difftastic's `structure`, a changed line carries the spans that changed
+// (`marks`), or is `quiet` when only its layout did.
+function diffRows(lines, structure = null) {
   let old = 0, next = 0;
+  const changed = (kind, number, raw) => {
+    const spans = structure && (kind === "-" ? structure.lhs : structure.rhs).get(number - 1);
+    if (!structure) return { kind, number, text: untab(raw) || " " };
+    if (!spans) return { kind, number, text: untab(raw) || " ", quiet: true };
+    return { kind, number, ...markLine(raw, spans) };
+  };
   return lines.map((line) => {
     const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
     if (match) { old = +match[1]; next = +match[2]; return { kind: "@", text: line }; }
     const kind = line[0];
-    if (kind === "-") return { kind, number: old++, text: untab(line.slice(1)) || " " };
-    if (kind === "+") return { kind, number: next++, text: untab(line.slice(1)) || " " };
+    if (kind === "-") return changed(kind, old++, line.slice(1));
+    if (kind === "+") return changed(kind, next++, line.slice(1));
     if (kind === " ") { old++; return { kind, number: next++, text: untab(line.slice(1)) || " " }; }
     return { kind: "", text: line };
   });
@@ -230,7 +276,7 @@ export default class Changes extends View {
   async load(path, context) {
     const file = this.files.find((f) => f.path === path), root = this.root, on = this.on;
     if (!file) return;
-    let lines;
+    let lines, structure = null;
     if (file.fresh || (!this.hasHead && file.status === "A")) {
       const text = await readTextFile(`${root}/${path}`, { on }).catch(() => null);
       if (text === null) lines = ["Cannot preview this file (binary, too large, or unreadable)"];
@@ -244,12 +290,30 @@ export default class Changes extends View {
       if (r.code !== 0) throw new Error(r.stderr);
       const all = r.stdout.replace(/\n$/, "").split("\n"), first = all.findIndex((l) => l.startsWith("@@"));
       lines = first < 0 ? [file.binary ? "Binary file changed" : "No text diff available"] : all.slice(first);
+      if (first >= 0 && this.hasHead) structure = await this.structure(path, root, on);
     }
-    if (this.current(context) && this.open === path) this.setLines(lines.slice(0, 1500).map(line => line.length > 4000 ? line.slice(0, 4000) + "… (line truncated)" : line));
+    if (this.current(context) && this.open === path) this.setLines(lines.slice(0, 1500).map(line => line.length > 4000 ? line.slice(0, 4000) + "… (line truncated)" : line), structure);
   }
 
-  setLines(lines) {
-    this.rows = diffRows(lines);
+  // The same change as difftastic sees it, when `difft` is installed where the
+  // folder is: git hands it the two versions. null leaves the plain diff.
+  async structure(path, root, on) {
+    const where = on ?? "";
+    if (this.plain?.[where]) return null;
+    try {
+      const r = await exec("env", ["DFT_UNSTABLE=yes", "git", ...READ, "-c", "diff.external=difft --display json", "diff", "HEAD", "--ext-diff", "--no-textconv", "--", path], { cwd: root, on, timeout: 10000 });
+      if (r.code !== 0) {
+        // No difft there: not asked again until the app restarts.
+        if (/difft/.test(r.stderr) && /not found|No such file|cannot run/i.test(r.stderr)) this.plain = { ...this.plain, [where]: true };
+        return null;
+      }
+      return structureOf(r.stdout);
+    } catch { return null; }
+  }
+
+  setLines(lines, structure = null) {
+    this.language = structure?.language ?? null;
+    this.rows = diffRows(lines, structure);
     this.longest = Math.max(0, ...this.rows.map(row => displayColumns(row.text)));
     this.gutterChars = Math.max(4, String(Math.max(0, ...this.rows.map(row => row.number ?? 0))).length);
   }
@@ -285,8 +349,22 @@ export default class Changes extends View {
 
   gutter(size) { return Math.ceil(this.gutterChars * charWidth(size)) + 2; }
 
-  diffRow({ kind, number, text }, t, size) {
+  diffRow({ kind, number, text, marks, quiet }, t, size) {
     const height = rowHeight(size);
+    // Difftastic's view of a changed line: only what changed is lit, and a line whose layout alone changed is dimmed.
+    if (marks || quiet) {
+      const tone = kind === "+" ? t.ansi2 : t.ansi1, parts = [];
+      let from = 0;
+      for (const [start, end] of marks ?? []) {
+        if (start > from) parts.push(div().flex_none().child(text.slice(from, start)));
+        parts.push(div().flex_none().rounded(3).bg(tone + "50").child(text.slice(start, end)));
+        from = end;
+      }
+      if (from < text.length) parts.push(div().flex_none().child(text.slice(from)));
+      return h_flex().w_full().h(height).flex_none().gap(10).when(!quiet, (e) => e.bg(tone + "12"))
+        .child(div().w(this.gutter(size)).flex_none().text_right().text_color(quiet ? t.dim : tone).child(String(number)))
+        .child(h_flex().flex_1().min_w(0).overflow_hidden().when(quiet, (e) => e.text_color(t.dim)).children(parts));
+    }
     if (kind === "@") return div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
     return h_flex().w_full().h(height).flex_none().gap(10).when(kind === "+", (e) => e.bg(t.ansi2 + "18")).when(kind === "-", (e) => e.bg(t.ansi1 + "18"))
       .child(div().w(this.gutter(size)).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
@@ -327,6 +405,7 @@ export default class Changes extends View {
           .child(div().w_full().min_w(Math.max(300, this.longest * charWidth(size) + this.gutter(size) + 20)).h_full().child(v_virtual_list("changes-diff", this.rows.length, rowHeight(size), (i) => String(i),
             (range) => this.rows.slice(range.start, range.end).map((row) => this.diffRow(row, t, size))).size_full())))
         .child(Scrollbar.vertical("changes-diff").viewport_from_layout().absolute().inset_0())
+        .when(Boolean(this.language) && this.rows.length > 0, (e) => e.child(div().absolute().top(3).right(14).px(6).rounded(4).bg(t.raised).text_size(10).text_color(t.dim).child(`difftastic · ${this.language}`)))
         .when(!this.open && this.files.length > 0, (e) => e.child(div().absolute().top(6).px(12).text_size(11).text_color(t.dim).child("Select a file to view its changes"))))
       .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(11).text_color(t.ansi1).child(this.note)))
       .child(h_flex().flex_none().p(10).gap(8).border_t(1).border_color(t.border)

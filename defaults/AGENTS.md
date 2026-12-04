@@ -191,7 +191,11 @@ the terminal surface, with Files and Changes beside the panes when open.
 `sheet-side` groups spaces by machine and shows agents and their helpers.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
 Changes panel per space. The welcome sets which panels are available in
-shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
+shared `"workspace.panels"`. When difftastic (`difft`) is installed where
+the folder is, Changes shows a file's diff as it sees it: on a changed line
+only the parts that changed are lit, a line whose layout alone changed is
+dimmed, and a label names the language (plain text, and files it cannot
+parse, keep the ordinary diff). `sheet-pane` draws pane headers. There is no
 status row; the agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
 show their folder's git branch.
