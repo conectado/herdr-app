@@ -449,3 +449,30 @@ export function localPrompt(scope, comments) {
   return `I reviewed ${what}. These are my review comments, as on a pull request:\n\n${list}\n\n`
     + "Take them one by one: where you agree, make the change; where you don't, or a comment is a question, say so instead of changing anything. Then answer each by its number: what you changed, or why not. Do not commit or push.";
 }
+
+// What Claude is asked for context on a place of the change (a line, a file, or all of it).
+export function contextPrompt(scope, place) {
+  const what = scope.kind === "branch" ? `this branch's changes against ${scope.base} (\`git diff ${scope.rev}\`, uncommitted ones included)` : "the uncommitted changes in this checkout (`git diff HEAD`, and the new files)";
+  const where = !place.path ? "the change as a whole" : place.line ? `${place.path}:${place.line}${place.side === "old" ? " (a line the change removes)" : ""}${place.code?.trim() ? `, which reads \`${place.code.trim().slice(0, 300)}\`` : ""}` : `the changes to ${place.path}`;
+  return `I am reviewing ${what}. Give me context on ${where}: what it is and does, why it was changed or written this way, and what else it touches or depends on. Read what you need; change nothing.\n\n`
+    + 'Answer with only a JSON object: {"explanation": "<a few short paragraphs of Markdown>", "related": [{"path": "<file, relative to the repository>", "line": <number>, "why": "<one line: how it relates>"}]}. '
+    + "In related, list up to 6 places in this checkout worth looking at beside it (callers, the definition, the tests, the other half of the change), each with a line that exists.";
+}
+
+// Claude's answer to it: { explanation, related: [{ path, line, why }] }. An answer that isn't the JSON asked for is all explanation.
+export function parseContext(text) {
+  const raw = (text ?? "").trim(), from = raw.indexOf("{"), to = raw.lastIndexOf("}");
+  let got = null;
+  if (from >= 0 && to > from) try { got = JSON.parse(raw.slice(from, to + 1)); } catch {}
+  if (!got || typeof got.explanation !== "string") return { explanation: raw, related: [] };
+  const related = (Array.isArray(got.related) ? got.related : []).filter((r) => typeof r?.path === "string" && r.path)
+    .map((r) => ({ path: r.path.replace(/^\.\//, ""), line: Number.isInteger(r.line) && r.line > 0 ? r.line : null, why: typeof r.why === "string" ? r.why : "" })).slice(0, 8);
+  return { explanation: got.explanation.trim(), related };
+}
+
+// The lines of a file around one, for showing a related place: [{ number, text, at }], `at` on the line itself.
+export function snippetOf(text, line, before = 3, after = 8) {
+  const lines = (text ?? "").replace(/\n$/, "").split("\n"), target = Math.min(Math.max(line ?? 1, 1), lines.length);
+  const from = Math.max(1, target - before), to = Math.min(lines.length, target + after);
+  return lines.slice(from - 1, to).map((raw, i) => ({ number: from + i, text: markLine(raw).text, at: line !== null && from + i === target }));
+}

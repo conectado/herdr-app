@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { stageOf, commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
-import { commentRow, diffLines, localFiles, localPrompt, hunkRows, markLine, structureOf } from "../defaults/mods/review/shape.js";
+import { contextPrompt, parseContext, snippetOf, commentRow, diffLines, localFiles, localPrompt, hunkRows, markLine, structureOf } from "../defaults/mods/review/shape.js";
 
 const node = (over: Record<string, unknown> = {}) => ({
   number: 7, title: "Fix it", url: "https://github.com/Acme/app/pull/7", isDraft: false, updatedAt: "2026-12-01T10:00:00Z",
@@ -257,4 +257,18 @@ test("local changes: files, numbered rows, where a comment sits and what the ses
   expect(prompt).toContain("3. On the change as a whole\n   Add tests.");
   expect(prompt).toContain("Do not commit or push.");
   expect(localPrompt({ kind: "branch", base: "origin/main", rev: "abc123" }, [{ body: "x" }])).toContain("against origin/main (`git diff abc123`");
+});
+
+test("context on a place: what is asked, what comes back, and a related place's lines", () => {
+  const prompt = contextPrompt({ kind: "uncommitted" }, { path: "src/a.rs", side: "new", line: 5, code: "    new();" });
+  expect(prompt).toContain("context on src/a.rs:5, which reads `new();`");
+  expect(prompt).toContain('"related": [{"path"');
+  expect(contextPrompt({ kind: "uncommitted" }, {})).toContain("context on the change as a whole");
+  expect(contextPrompt({ kind: "uncommitted" }, { path: "a.rs" })).toContain("context on the changes to a.rs");
+  const got = parseContext('Here it is:\n```json\n{"explanation": "It **does** x.", "related": [{"path": "./src/b.rs", "line": 12, "why": "the caller"}, {"path": "t.rs", "line": "x"}, {"line": 3}]}\n```');
+  expect(got).toEqual({ explanation: "It **does** x.", related: [{ path: "src/b.rs", line: 12, why: "the caller" }, { path: "t.rs", line: null, why: "" }] });
+  expect(parseContext("Just prose.")).toEqual({ explanation: "Just prose.", related: [] });
+  const lines = snippetOf("a\nb\n\tc\nd\ne\n", 3, 1, 1);
+  expect(lines).toEqual([{ number: 2, text: "b", at: false }, { number: 3, text: "    c", at: true }, { number: 4, text: "d", at: false }]);
+  expect(snippetOf("a\nb", 99, 1, 1).at(-1)).toEqual({ number: 2, text: "b", at: true });
 });

@@ -324,7 +324,10 @@ own changes (`review/local.js`): Uncommitted, or Whole branch against the
 pull's base (else `origin/HEAD`), as files that fold open on their diff.
 A file's box ticks it as seen (and folds it); the tick clears itself when
 the file's diff changes. Clicking a line, a file's pen or Overall comment leaves a comment, kept by
-folder in the mod's storage; Send to Claude hands them all, each with its
+folder in the mod's storage; Contextify, in the comment box, asks Claude about that place instead
+(the space's session as a fork that is not kept, else a fresh read-only
+run): its explanation shows there with the related code, each place
+opening on its lines. Send to Claude hands them all, each with its
 place and line, to the space's session (a new one when there is none) and
 clears them. Nothing of it goes to GitHub. When a pull of
 the person's has two or more unresolved threads, Claude orders them by
