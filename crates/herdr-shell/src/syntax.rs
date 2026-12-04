@@ -78,6 +78,60 @@ impl SyntectHighlighter {
     }
 }
 
+/// HERDR: a text's syntax for mods that draw code themselves (a diff): for each
+/// line, its spans as (start, end, name), in UTF-16 columns of that line. The
+/// names are the ones the editor's `syntax` colors use. None when the language
+/// (a name or a file extension) is not known.
+pub fn line_spans(language: &str, text: &str) -> Option<Vec<Vec<(usize, usize, &'static str)>>> {
+    let syntax = find_syntax(language)?;
+    let markdown = syntax.name == "Markdown";
+    // What each scope says: its name, and whether it is a comment or a string
+    // (their quotes and markers are colored with them, not as punctuation).
+    let mut known: HashMap<Scope, (Option<&'static str>, bool, bool)> = HashMap::new();
+    let mut name_of = |scopes: &ScopeStack| {
+        let (mut name, mut comment, mut string) = (None, false, false);
+        for scope in scopes.scopes.iter().rev() {
+            let (own, is_comment, is_string) = *known.entry(*scope).or_insert_with(|| {
+                let built = scope.build_string();
+                (semantic_name(*scope, markdown), built.starts_with("comment"), built.starts_with("string"))
+            });
+            name = name.or(own);
+            comment |= is_comment;
+            string |= is_string;
+        }
+        match name {
+            _ if comment && !markdown => Some("comment"),
+            Some("punctuation") if string => Some("string"),
+            name => name,
+        }
+    };
+    let (mut parser, mut scopes, mut lines) = (ParseState::new(syntax), ScopeStack::new(), Vec::new());
+    for line in LinesWithEndings::from(text) {
+        let content = line.trim_end_matches(['\n', '\r']).len();
+        let column = |byte: usize| line[..byte].encode_utf16().count();
+        let mut spans: Vec<(usize, usize, &'static str)> = Vec::new();
+        let mut push = |from: usize, to: usize, name: Option<&'static str>| {
+            let (from, to) = (from.min(content), to.min(content));
+            let Some(name) = name.filter(|_| from < to) else { return };
+            match spans.last_mut() {
+                Some(last) if last.2 == name && last.1 == column(from) => last.1 = column(to),
+                _ => spans.push((column(from), column(to), name)),
+            }
+        };
+        if let Ok(operations) = parser.parse_line(line, &SYNTAX_SET) {
+            let mut cursor = 0;
+            for (index, operation) in operations {
+                push(cursor, index, name_of(&scopes));
+                let _ = scopes.apply(&operation);
+                cursor = index;
+            }
+            push(cursor, line.len(), name_of(&scopes));
+        }
+        lines.push(spans);
+    }
+    Some(lines)
+}
+
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
     SYNTAX_SET
         .find_syntax_by_token(language)
@@ -344,6 +398,17 @@ mod tests {
         assert!(find_syntax("rust").is_some());
         assert!(find_syntax("rs").is_some());
         assert!(find_syntax("unknown-language").is_none());
+    }
+
+    #[test]
+    fn line_spans_are_per_line_in_utf16_columns() {
+        let lines = super::line_spans("rs", "let é = \"a\";\n// note\n").unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains(&(0, 3, "keyword")), "{lines:?}");
+        // é is two bytes and one column: the string starts at column 8.
+        assert!(lines[0].contains(&(8, 11, "string")), "{lines:?}");
+        assert_eq!(lines[1], vec![(0, 7, "comment")]);
+        assert!(super::line_spans("no-such-language", "x").is_none());
     }
 
     fn highlight_names<'a>(language: &str, text: &'a str) -> Vec<(&'a str, &'static str)> {

@@ -169,7 +169,7 @@ function readStructure(view, on, pr, th, cx) {
   cx.spawn(async (cx) => {
     let structure = null;
     try {
-      const r = await exec("env", ["DFT_UNSTABLE=yes", "git", "--no-optional-locks", "-c", "diff.external=difft --display json", "diff", `origin/${pr.base}...${th.commit}`, "--ext-diff", "--no-textconv", "--", th.path], { cwd: on.folder, timeout: 10000 });
+      const r = await exec("env", ["DFT_UNSTABLE=yes", "DFT_PARSE_ERROR_LIMIT=20", "git", "--no-optional-locks", "-c", "diff.external=difft --display json", "diff", `origin/${pr.base}...${th.commit}`, "--ext-diff", "--no-textconv", "--", th.path], { cwd: on.folder, timeout: 10000 });
       if (r.code === 0) structure = structureOf(r.stdout);
       // No difft here: not asked again until the app restarts.
       else if (/difft/.test(r.stderr) && /not found|No such file|cannot run/i.test(r.stderr)) view.plain = true;

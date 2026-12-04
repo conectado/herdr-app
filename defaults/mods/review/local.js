@@ -104,7 +104,7 @@ function readDiff(view, at, file, cx) {
         lines = first < 0 ? null : all.slice(first);
         if (lines && !view.plain) {
           try {
-            const d = await exec("env", ["DFT_UNSTABLE=yes", "git", ...READ, "-c", "diff.external=difft --display json", "diff", rev, "--ext-diff", "--no-textconv", "--", file.path], { cwd: at.folder, timeout: 10000 });
+            const d = await exec("env", ["DFT_UNSTABLE=yes", "DFT_PARSE_ERROR_LIMIT=20", "git", ...READ, "-c", "diff.external=difft --display json", "diff", rev, "--ext-diff", "--no-textconv", "--", file.path], { cwd: at.folder, timeout: 10000 });
             if (d.code === 0) structure = structureOf(d.stdout);
             else if (/difft/.test(d.stderr) && /not found|No such file|cannot run/i.test(d.stderr)) view.plain = true;
           } catch {}

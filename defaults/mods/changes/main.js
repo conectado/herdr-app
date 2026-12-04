@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, highlight } from "herdr";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -81,7 +81,7 @@ const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((
 function structureOf(json) {
   let file;
   try { file = JSON.parse(json); } catch { return null; }
-  if (file?.status !== "changed" || !Array.isArray(file.chunks) || file.language === "Text") return null;
+  if (file?.status !== "changed" || !Array.isArray(file.chunks) || /^Text\b/.test(file.language ?? "")) return null;
   const lhs = new Map(), rhs = new Map();
   for (const chunk of file.chunks) for (const line of chunk) for (const [side, into] of [[line.lhs, lhs], [line.rhs, rhs]]) {
     if (side) into.set(side.line_number, [...(into.get(side.line_number) ?? []), ...(side.changes ?? []).map((c) => [c.start, c.end])]);
@@ -112,16 +112,49 @@ function markLine(raw, spans) {
   return { text: text || " ", marks };
 }
 
+// A line's syntax spans ([start, end, name], in columns of the line as it is
+// in the file) as columns of the line as it is drawn, tabs padded like untab.
+function tokensOf(raw, spans) {
+  if (!spans?.length) return null;
+  const at = [];
+  let width = 0;
+  for (let i = 0; i < raw.length; i++) { at.push(width); width += raw[i] === "\t" ? 4 - width % 4 : 1; }
+  at.push(width);
+  const tokens = spans.filter(([start, end]) => end <= raw.length && start < end).map(([start, end, name]) => [at[start], at[end], name]);
+  return tokens.length ? tokens : null;
+}
+
+// A row's text in pieces, each of one color and lit or not: [{ text, name, lit }].
+// `tokens` color it by syntax, `marks` are the spans difftastic says changed.
+function pieces(text, tokens, marks) {
+  const cuts = new Set([0, text.length]);
+  for (const [start, end] of [...(tokens ?? []), ...(marks ?? [])]) { if (start < text.length) cuts.add(start); if (end < text.length) cuts.add(end); }
+  const edges = [...cuts].sort((a, b) => a - b), out = [];
+  for (let i = 0; i + 1 < edges.length; i++) {
+    const from = edges[i], to = edges[i + 1];
+    const name = tokens?.find(([start, end]) => start <= from && to <= end)?.[2] ?? null, lit = Boolean(marks?.some(([start, end]) => start <= from && to <= end));
+    const last = out.at(-1);
+    if (last && last.name === name && last.lit === lit) last.text += text.slice(from, to);
+    else out.push({ text: text.slice(from, to), name, lit });
+  }
+  return out;
+}
+
 // Numbers each diff line once, so a frame only draws the rows on screen. With
 // difftastic's `structure`, a changed line carries the spans that changed
-// (`marks`), or is `quiet` when only its layout did.
-function diffRows(lines, structure = null) {
+// (`marks`), or is `quiet` when only its layout did. With `syntax` ({ old,
+// new }: each side's file as spans per line), a line carries its `tokens`.
+function diffRows(lines, structure = null, syntax = null) {
   let old = 0, next = 0;
+  const colored = (row, side, number, raw) => {
+    const tokens = tokensOf(raw, syntax?.[side]?.[number - 1]);
+    return tokens ? { ...row, tokens } : row;
+  };
   const changed = (kind, number, raw) => {
-    const spans = structure && (kind === "-" ? structure.lhs : structure.rhs).get(number - 1);
-    if (!structure) return { kind, number, text: untab(raw) || " " };
+    const spans = structure && (kind === "-" ? structure.lhs : structure.rhs).get(number - 1), side = kind === "-" ? "old" : "new";
+    if (!structure) return colored({ kind, number, text: untab(raw) || " " }, side, number, raw);
     if (!spans) return { kind, number, text: untab(raw) || " ", quiet: true };
-    return { kind, number, ...markLine(raw, spans) };
+    return colored({ kind, number, ...markLine(raw, spans) }, side, number, raw);
   };
   return lines.map((line) => {
     const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
@@ -129,9 +162,19 @@ function diffRows(lines, structure = null) {
     const kind = line[0];
     if (kind === "-") return changed(kind, old++, line.slice(1));
     if (kind === "+") return changed(kind, next++, line.slice(1));
-    if (kind === " ") { old++; return { kind, number: next++, text: untab(line.slice(1)) || " " }; }
+    if (kind === " ") { old++; return colored({ kind, number: next++, text: untab(line.slice(1)) || " " }, "new", next - 1, line.slice(1)); }
     return { kind: "", text: line };
   });
+}
+
+// The theme color of each kind of syntax; what isn't listed keeps the text's own.
+const SYNTAX = { comment: "dim", keyword: "ansi5", string: "ansi2", "string.escape": "ansi6", number: "ansi3", boolean: "ansi3", constant: "ansi3", function: "ansi4", type: "ansi6", operator: "muted", punctuation: "muted" };
+
+// A file's text as syntax spans per line, by its extension (else its name: Makefile); null when the language isn't known.
+function colorsOf(path, text) {
+  if (typeof text !== "string" || !text) return null;
+  const name = path.split("/").at(-1), ext = name.includes(".") ? name.split(".").at(-1) : name;
+  try { return highlight(ext, text) ?? highlight(name, text); } catch { return null; }
 }
 
 export default class Changes extends View {
@@ -276,9 +319,10 @@ export default class Changes extends View {
   async load(path, context) {
     const file = this.files.find((f) => f.path === path), root = this.root, on = this.on;
     if (!file) return;
-    let lines, structure = null;
+    let lines, structure = null, syntax = null;
     if (file.fresh || (!this.hasHead && file.status === "A")) {
       const text = await readTextFile(`${root}/${path}`, { on }).catch(() => null);
+      if (text !== null) syntax = { old: null, new: colorsOf(path, text) };
       if (text === null) lines = ["Cannot preview this file (binary, too large, or unreadable)"];
       else if (text.includes("\0")) lines = ["Binary file · no text diff"];
       else {
@@ -291,8 +335,16 @@ export default class Changes extends View {
       const all = r.stdout.replace(/\n$/, "").split("\n"), first = all.findIndex((l) => l.startsWith("@@"));
       lines = first < 0 ? [file.binary ? "Binary file changed" : "No text diff available"] : all.slice(first);
       if (first >= 0 && this.hasHead) structure = await this.structure(path, root, on);
+      // Each side's whole file is colored, so a line inside a long comment or string reads as one.
+      if (first >= 0) {
+        const [before, after] = await Promise.all([
+          this.hasHead && file.status !== "A" ? exec("git", [...READ, "show", `HEAD:${path}`], { cwd: root, on }).then((r) => (r.code === 0 ? r.stdout : null), () => null) : null,
+          file.status !== "D" ? readTextFile(`${root}/${path}`, { on }).catch(() => null) : null,
+        ]);
+        syntax = { old: colorsOf(path, before), new: colorsOf(path, after) };
+      }
     }
-    if (this.current(context) && this.open === path) this.setLines(lines.slice(0, 1500).map(line => line.length > 4000 ? line.slice(0, 4000) + "… (line truncated)" : line), structure);
+    if (this.current(context) && this.open === path) this.setLines(lines.slice(0, 1500).map(line => line.length > 4000 ? line.slice(0, 4000) + "… (line truncated)" : line), structure, syntax);
   }
 
   // The same change as difftastic sees it, when `difft` is installed where the
@@ -301,7 +353,7 @@ export default class Changes extends View {
     const where = on ?? "";
     if (this.plain?.[where]) return null;
     try {
-      const r = await exec("env", ["DFT_UNSTABLE=yes", "git", ...READ, "-c", "diff.external=difft --display json", "diff", "HEAD", "--ext-diff", "--no-textconv", "--", path], { cwd: root, on, timeout: 10000 });
+      const r = await exec("env", ["DFT_UNSTABLE=yes", "DFT_PARSE_ERROR_LIMIT=20", "git", ...READ, "-c", "diff.external=difft --display json", "diff", "HEAD", "--ext-diff", "--no-textconv", "--", path], { cwd: root, on, timeout: 10000 });
       if (r.code !== 0) {
         // No difft there: not asked again until the app restarts.
         if (/difft/.test(r.stderr) && /not found|No such file|cannot run/i.test(r.stderr)) this.plain = { ...this.plain, [where]: true };
@@ -311,9 +363,9 @@ export default class Changes extends View {
     } catch { return null; }
   }
 
-  setLines(lines, structure = null) {
+  setLines(lines, structure = null, syntax = null) {
     this.language = structure?.language ?? null;
-    this.rows = diffRows(lines, structure);
+    this.rows = diffRows(lines, structure, syntax);
     this.longest = Math.max(0, ...this.rows.map(row => displayColumns(row.text)));
     this.gutterChars = Math.max(4, String(Math.max(0, ...this.rows.map(row => row.number ?? 0))).length);
   }
@@ -349,20 +401,16 @@ export default class Changes extends View {
 
   gutter(size) { return Math.ceil(this.gutterChars * charWidth(size)) + 2; }
 
-  diffRow({ kind, number, text, marks, quiet }, t, size) {
+  diffRow({ kind, number, text, marks, quiet, tokens }, t, size) {
     const height = rowHeight(size);
-    // Difftastic's view of a changed line: only what changed is lit, and a line whose layout alone changed is dimmed.
-    if (marks || quiet) {
-      const tone = kind === "+" ? t.ansi2 : t.ansi1, parts = [];
-      let from = 0;
-      for (const [start, end] of marks ?? []) {
-        if (start > from) parts.push(div().flex_none().child(text.slice(from, start)));
-        parts.push(div().flex_none().rounded(3).bg(tone + "50").child(text.slice(start, end)));
-        from = end;
-      }
-      if (from < text.length) parts.push(div().flex_none().child(text.slice(from)));
-      return h_flex().w_full().h(height).flex_none().gap(10).when(!quiet, (e) => e.bg(tone + "12"))
-        .child(div().w(this.gutter(size)).flex_none().text_right().text_color(quiet ? t.dim : tone).child(String(number)))
+    // Colored by syntax, and difftastic's view of a changed line: only what changed is lit, and a line whose layout alone changed is dimmed.
+    if (marks || quiet || tokens) {
+      const tone = kind === "+" ? t.ansi2 : kind === "-" ? t.ansi1 : null;
+      const parts = pieces(text, tokens, marks).map((piece) => div().flex_none().when(piece.lit, (e) => e.rounded(3).bg(tone + "50"))
+        .when(Boolean(piece.name && SYNTAX[piece.name]), (e) => e.text_color(t[SYNTAX[piece.name]])).child(piece.text));
+      // Without difftastic the whole changed line is tinted, as it was.
+      return h_flex().w_full().h(height).flex_none().gap(10).when(Boolean(tone) && !quiet, (e) => e.bg(tone + (marks ? "12" : "18")))
+        .child(div().w(this.gutter(size)).flex_none().text_right().text_color(quiet || !tone ? t.dim : tone).child(String(number)))
         .child(h_flex().flex_1().min_w(0).overflow_hidden().when(quiet, (e) => e.text_color(t.dim)).children(parts));
     }
     if (kind === "@") return div().w_full().px(12).h(height).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);

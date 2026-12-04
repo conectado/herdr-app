@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 
 // The panel's own functions, cut from its source as changes.test.ts does.
 const source = await readFile(new URL("../defaults/mods/changes/main.js", import.meta.url), "utf8");
-const { diffRows, markLine, structureOf } = new Function(`${source.slice(source.indexOf("const untab ="), source.indexOf("\nexport default class"))}; return { diffRows, markLine, structureOf };`)();
+const { diffRows, markLine, structureOf, tokensOf, pieces } = new Function(`${source.slice(source.indexOf("const untab ="), source.indexOf("\nexport default class"))}; return { diffRows, markLine, structureOf, tokensOf, pieces };`)();
 
 const json = JSON.stringify({ language: "Rust", status: "changed", chunks: [[
   { lhs: { line_number: 1, changes: [{ start: 12, end: 13 }] }, rhs: { line_number: 1, changes: [{ start: 12, end: 13 }] } },
@@ -40,4 +40,28 @@ test("changed rows carry their spans, and are quiet where only layout changed", 
   expect(rows[6]).toEqual({ kind: " ", number: 4, text: "}" });
   // Without difftastic the rows are as before.
   expect(diffRows(lines)[3]).toEqual({ kind: "-", number: 2, text: "    let x = 1;" });
+});
+
+test("lines carry their syntax, in the columns they are drawn at", () => {
+  // A tab before the keyword: columns move with it.
+  expect(tokensOf("\tlet x = 1;", [[1, 4, "keyword"], [9, 10, "number"]])).toEqual([[4, 7, "keyword"], [12, 13, "number"]]);
+  expect(tokensOf("x", [[5, 9, "string"]])).toBeNull(); // spans of another version of the line
+  const syntax = { old: [[], [[4, 7, "keyword"]]], new: [[], [[4, 7, "keyword"]], [[0, 7, "comment"]]] };
+  const rows = diffRows(["@@ -1,2 +1,3 @@", " fn main() {", "-    let x = 1;", "+    let x = 2;", "+// note"], null, syntax);
+  expect(rows[1]).toEqual({ kind: " ", number: 1, text: "fn main() {" });
+  expect(rows[2]).toEqual({ kind: "-", number: 2, text: "    let x = 1;", tokens: [[4, 7, "keyword"]] });
+  expect(rows[4]).toEqual({ kind: "+", number: 3, text: "// note", tokens: [[0, 7, "comment"]] });
+});
+
+test("a row is cut where its color or its mark changes", () => {
+  expect(pieces("    let x = 2;", [[4, 7, "keyword"], [12, 13, "number"]], [[12, 13]])).toEqual([
+    { text: "    ", name: null, lit: false }, { text: "let", name: "keyword", lit: false }, { text: " x = ", name: null, lit: false },
+    { text: "2", name: "number", lit: true }, { text: ";", name: null, lit: false }]);
+  expect(pieces("plain", null, null)).toEqual([{ text: "plain", name: null, lit: false }]);
+  // A mark across two colors stays lit on both.
+  expect(pieces("ab", [[0, 1, "keyword"]], [[0, 2]])).toEqual([{ text: "a", name: "keyword", lit: true }, { text: "b", name: null, lit: true }]);
+});
+
+test("a file difftastic gave up parsing is compared by lines: the plain diff", () => {
+  expect(structureOf(JSON.stringify({ language: "Text (2 Rust parse errors, exceeded DFT_PARSE_ERROR_LIMIT)", status: "changed", chunks: [] }))).toBeNull();
 });

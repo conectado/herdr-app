@@ -1304,6 +1304,12 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("checking", |_| Ok(HostValue::Bool(checking())))
         .function("home", |_| Ok(home().to_string_lossy().into_owned().into()))
         .function("appHome", |_| Ok(app_dir().to_string_lossy().into_owned().into()))
+        // Syntax spans per line, for mods that draw code themselves. Null for an unknown language or a text too long to color at once.
+        .function("highlight", |a| {
+            let (language, text) = (a.string(0)?, a.string(1)?);
+            let spans = (text.len() <= 400_000).then(|| herdr_shell::line_spans(language, text)).flatten();
+            Ok(spans.map(|lines| to_host(&json!(lines))).unwrap_or(HostValue::Null))
+        })
         .function("fonts", |_| Ok(to_host(&json!(*FONTS.lock().unwrap()))))
         .function("updates", |_| Ok(to_host(&crate::update::status())))
         .function("presentUpdateNotes", |a| {

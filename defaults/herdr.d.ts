@@ -378,6 +378,13 @@ export function theme(): Record<string, string>;
  *  whether it's light. */
 export function themes(): { name: string; light: boolean; colors: Record<string, string> }[];
 
+/** A text's syntax, for drawing code yourself (a diff, a snippet): for each line, its spans as
+ *  `[start, end, name]` in UTF-16 columns of that line, in order and without overlap. `language` is a
+ *  name or a file extension ("rs", "typescript"). The names are the editor's `syntax` keys, such as
+ *  "keyword", "string", "comment", "number", "function", "type", "constant". Null for an unknown
+ *  language, or a text over 400,000 bytes. */
+export function highlight(language: string, text: string): [number, number, string][][] | null;
+
 /** The font families on this machine, by name. */
 export function fonts(): string[];
 

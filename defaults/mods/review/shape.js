@@ -362,7 +362,7 @@ export function orderThreads(threads, rank) {
 export function structureOf(json) {
   let file;
   try { file = JSON.parse(json); } catch { return null; }
-  if (file?.status !== "changed" || !Array.isArray(file.chunks) || file.language === "Text") return null;
+  if (file?.status !== "changed" || !Array.isArray(file.chunks) || /^Text\b/.test(file.language ?? "")) return null;
   const lhs = new Map(), rhs = new Map();
   for (const chunk of file.chunks) for (const line of chunk) for (const [side, into] of [[line.lhs, lhs], [line.rhs, rhs]]) {
     if (side) into.set(side.line_number, [...(into.get(side.line_number) ?? []), ...(side.changes ?? []).map((c) => [c.start, c.end])]);

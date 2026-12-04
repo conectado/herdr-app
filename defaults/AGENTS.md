@@ -200,7 +200,8 @@ shared `"workspace.panels"`. When difftastic (`difft`) is installed where
 the folder is, Changes shows a file's diff as it sees it: on a changed line
 only the parts that changed are lit, a line whose layout alone changed is
 dimmed, and a label names the language (plain text, and files it cannot
-parse, keep the ordinary diff). `sheet-pane` draws pane headers. There is no
+parse, keep the ordinary diff). The diff is colored by syntax, each side's
+whole file read for it. `sheet-pane` draws pane headers. There is no
 status row; the agent count sits in the Agents heading (with how many need
 you when agents are grouped by space), and pane headers
 show their folder's git branch.
@@ -1575,6 +1576,10 @@ Tab indents by 2 spaces. Set `tab_size` (1 to 16) for the number of spaces per
 indent and the spacing of the indent guides. Set `hard_tabs: true` to insert
 literal tabs. The text renderer chooses the displayed width of tab characters.
 Once a file's style is known, call `state.set_tab_size(4, false)`.
+For code you draw yourself (a diff, a snippet), `highlight(language, text)`
+from `herdr` gives each line's spans as `[start, end, name]` (names as the
+`syntax` keys: keyword, string, comment, number, function, type, …), or null
+for a language it doesn't know.
 A viewer opens beside the shell as a pane: `pane.split {direction, mod, props: { file }}`.
 The full surface is in `gpui-kit.d.ts` next to this file.
 
