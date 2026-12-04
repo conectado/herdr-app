@@ -355,45 +355,6 @@ export function orderThreads(threads, rank) {
     .sort((a, b) => a.at - b.at);
 }
 
-// The answer to a `/btw` side question, read off Claude Code's screen: the
-// panel at the bottom lists the questions asked (indented four), then the
-// last one's answer (indented six), then a line of keys ending in "Esc to
-// close". Returns { text, done }: `done` when the answer has reached the
-// line that says only `mark`, which the question asked it to end with; null
-// while no panel with an answer shows. Lines the terminal wrapped are joined
-// back into paragraphs; list items, headings, quotes and code keep their lines.
-export function parseAside(screen, mark) {
-  const lines = (screen ?? "").split("\n").filter((line) => !line.startsWith("[hc]"));
-  const foot = lines.findLastIndex((line) => line.includes("Esc to close"));
-  // No panel: if the question went in as a message after all, its answer is in the transcript, ending in the mark.
-  if (foot < 0) {
-    const end = lines.findLastIndex((line) => line.trim() === mark), start = end < 0 ? -1 : lines.slice(0, end).findLastIndex((line) => line.startsWith("● "));
-    if (start < 0) return null;
-    const text = lines.slice(start, end).map((line, i) => (i ? line.replace(/^  /, "") : line.slice(2)).trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
-    return text ? { text, done: true } : null;
-  }
-  let top = foot;
-  while (top > 0 && (lines[top - 1].trim() === "" || lines[top - 1].startsWith("      "))) top--;
-  const body = lines.slice(top, foot).map((line) => line.slice(6).trimEnd());
-  while (body.length && !body[0]) body.shift();
-  while (body.length && !body.at(-1)) body.pop();
-  if (!body.length) return null;
-  const done = body.at(-1).trim() === mark;
-  if (done) body.pop();
-  const out = [];
-  let fenced = false;
-  for (const raw of body) {
-    // Prose is flush left whatever the screen indented it by; lists and code keep their indent.
-    const line = fenced || /^\s*(```|~~~|[-*+] |\d+[.)] )/.test(raw) ? raw : raw.trim();
-    const fence = /^\s*(```|~~~)/.test(line), block = fenced || fence || /^\s*([-*+] |\d+[.)] |#{1,6} |>|\|)/.test(line);
-    const last = out.at(-1);
-    if (fence) fenced = !fenced;
-    if (line && last && !block && !last.fenced && !last.fence) last.text += ` ${line.trim()}`;
-    else out.push({ text: line, fenced: fenced && !fence, fence });
-  }
-  return { text: out.map((row) => row.text).join("\n").replace(/\n{3,}/g, "\n\n").trim(), done };
-}
-
 // What difftastic (`difft`) says changed in a file, read from its JSON:
 // { language, lhs, rhs }, each side a Map of 0-based line number to the changed
 // spans as [start, end) byte offsets. null when it has nothing better than

@@ -5,7 +5,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
 import { theme, props, setShared, closeOverlay, notify, checking } from "herdr";
-import { ask, aside, replyAside, replyPrompt } from "./ask.js";
+import { ask, askSession, FROM_SESSION, replyPrompt } from "./ask.js";
 import { reply } from "./github.js";
 
 // A reply was posted, for the panel to ask GitHub again: { at }.
@@ -24,7 +24,7 @@ export function initRespond(view, cx) {
       // The session that worked on the thread drafts it when it can; else a run that reads the code afresh.
       let draft = null;
       if (session) {
-        try { draft = await aside(session, replyAside(thread, commit)); view.from = "session"; } catch (e) { view.aside = String(e?.message ?? e); }
+        try { draft = (await askSession(argv, session, replyPrompt(pull, thread, commit) + FROM_SESSION)).trim(); view.from = "session"; } catch (e) { view.aside = String(e?.message ?? e); }
       }
       if (!draft) draft = (await ask(argv, folder, replyPrompt(pull, thread, commit))).trim();
       if (!view.message.value().trim()) view.message.set_value(draft); // what the person wrote meanwhile stays
@@ -77,7 +77,7 @@ export function renderRespond(view) {
       .child(h_flex().flex_1().min_w(0).gap(6).items_center().text_size(11.5)
         .when(Boolean(view.drafting), (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(11).spin(900).text_color(t.dim)).child(div().text_color(t.dim).child(props().respond.session && !view.aside ? "The space's session is drafting a reply…" : "Claude is drafting a reply…")))
         .when(!view.drafting && Boolean(view.problem || view.draftError), (el) => el.child(div().min_w(0).text_color(t.blocked).child(view.problem || `No draft: ${view.draftError}`)))
-        .when(!view.drafting && !view.problem && !view.draftError, (el) => el.child(div().min_w(0).truncate().text_color(t.dim).child(`${view.from === "session" ? "Drafted by the space's session. " : view.aside ? "Drafted afresh (the session was busy). " : ""}Posted under your name when you press Send.`))))
+        .when(!view.drafting && !view.problem && !view.draftError, (el) => el.child(div().min_w(0).truncate().text_color(t.dim).child(`${view.from === "session" ? "Drafted by the space's session. " : view.aside ? "Drafted afresh (the session couldn't be asked). " : ""}Posted under your name when you press Send.`))))
       .child(button("respond-cancel", "Cancel", false, () => closeOverlay(overlay)))
       .child(button("respond-go", view.busy ? "Sending…" : "Send", true, (_e, cx) => send(view, cx))));
 }

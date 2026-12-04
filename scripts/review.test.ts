@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseAside, stageOf, commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
+import { stageOf, commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
 import { hunkRows, markLine, structureOf } from "../defaults/mods/review/shape.js";
 
 const node = (over: Record<string, unknown> = {}) => ({
@@ -215,24 +215,6 @@ test("a thread is unresolved, being worked on, or fixed, and a reviewer's new wo
 test("an icon inside bold text doesn't leave the bold broken", () => {
   expect(cleanBody('**<picture><img src="x.svg"></picture> Major** · **Functional Correctness** · **Quick win**\nReject it.')).toBe("**Major** · **Functional Correctness** · **Quick win**  \nReject it.");
   expect(cleanBody("a ** b and **c**")).toBe("a ** b and **c**"); // a lone pair of stars is left alone
-});
-
-test("a side answer is read off Claude Code's screen and its wrapped lines joined", () => {
-  const screen = ["● Ok.", "", "▔▔▔▔▔▔▔▔▔▔▔▔", "", "    /btw an earlier question", "    /btw Draft my reply. End with END-7", "",
-    "      We decided not to add a test. The fix, in commit abc1234, switched the loop to an exclusive bound, which removes", "      the read one past the end.", "",
-    "      - Decision: no new test, because the property suite already covers", "        the behavior.", "      - Fallback: extend the property.", "", "      ```rust", "      for i in 0..len {", "      ```", "      END-7", "",
-    "    ⇧←/→ to browse · c to copy · f to fork · x to clear history · Esc to close", "[hc] only its screen: it is blocked"].join("\n");
-  expect(parseAside(screen, "END-7")).toEqual({ done: true, text: "We decided not to add a test. The fix, in commit abc1234, switched the loop to an exclusive bound, which removes the read one past the end.\n\n"
-    + "- Decision: no new test, because the property suite already covers the behavior.\n- Fallback: extend the property.\n\n```rust\nfor i in 0..len {\n```" });
-  expect(parseAside(screen.replace("      END-7\n", ""), "END-7")!.done).toBe(false);
-  expect(parseAside("❯ \n  auto mode on", "END-7")).toBeNull();
-  expect(parseAside("    /btw q\n\n    Esc to close", "END-7")).toBeNull();
-});
-
-test("an answer that landed in the transcript is still found by its mark", () => {
-  const screen = ["❯ /btw Draft my reply… Then a last line saying only END-9", "", "● Took the first option: the guidance now states its cost.", "", "  - §12.5: the bullet says so.", "", "  END-9", "", "✻ Churned for 3s", "❯ "].join("\n");
-  expect(parseAside(screen, "END-9")).toEqual({ done: true, text: "Took the first option: the guidance now states its cost.\n\n- §12.5: the bullet says so." });
-  expect(parseAside(screen, "END-0")).toBeNull();
 });
 
 test("a thread's hunk takes difftastic's spans by the hunk's own line numbers", () => {
