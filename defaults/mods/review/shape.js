@@ -392,27 +392,80 @@ export function markLine(raw, spans = []) {
   return { text: text || " ", marks };
 }
 
-// A diff's lines as rows: [{ kind: "@" | "+" | "-" | " ", text, old?, new?, marks?, quiet? }],
+// A line's syntax spans ([start, end, name], in columns of the line as it is
+// in the file) as columns of the line as it is drawn, tabs padded as markLine does.
+export function syntaxTokens(raw, spans) {
+  if (!spans?.length) return null;
+  const at = [];
+  let width = 0;
+  for (let i = 0; i < raw.length; i++) { at.push(width); width += raw[i] === "\t" ? 4 - width % 4 : 1; }
+  at.push(width);
+  const tokens = spans.filter(([start, end]) => end <= raw.length && start < end).map(([start, end, name]) => [at[start], at[end], name]);
+  return tokens.length ? tokens : null;
+}
+
+// A row's text in pieces, each of one color and lit or not: [{ text, name, lit }].
+// `tokens` color it by syntax, `marks` are the spans difftastic says changed.
+export function pieces(text, tokens, marks) {
+  const cuts = new Set([0, text.length]);
+  for (const [start, end] of [...(tokens ?? []), ...(marks ?? [])]) { if (start < text.length) cuts.add(start); if (end < text.length) cuts.add(end); }
+  const edges = [...cuts].sort((a, b) => a - b), out = [];
+  for (let i = 0; i + 1 < edges.length; i++) {
+    const from = edges[i], to = edges[i + 1];
+    const name = tokens?.find(([start, end]) => start <= from && to <= end)?.[2] ?? null, lit = Boolean(marks?.some(([start, end]) => start <= from && to <= end));
+    const last = out.at(-1);
+    if (last && last.name === name && last.lit === lit) last.text += text.slice(from, to);
+    else out.push({ text: text.slice(from, to), name, lit });
+  }
+  return out;
+}
+
+// A diff's lines as rows: [{ kind: "@" | "+" | "-" | " ", text, old?, new?, marks?, quiet?, tokens? }],
 // `old` and `new` the line's number on each side. With difftastic's
 // `structure` of the same file, a changed line carries the spans that changed
-// (`marks`), or is `quiet` when only its layout did.
-export function diffLines(lines, structure = null) {
+// (`marks`), or is `quiet` when only its layout did. With `syntax` ({ old,
+// new }: each side's lines as syntax spans, by line number), a line carries its `tokens`.
+export function diffLines(lines, structure = null, syntax = null) {
   let old = 0, next = 0;
+  const colored = (row, side, number, raw) => {
+    const tokens = syntaxTokens(raw, syntax?.[side]?.[number - 1]);
+    return tokens ? { ...row, tokens } : row;
+  };
   return lines.map((line) => {
     const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
     if (match) { old = +match[1]; next = +match[2]; return { kind: "@", text: line }; }
     const kind = line[0] === "+" || line[0] === "-" ? line[0] : " ", raw = line.slice(1);
-    if (kind === " ") return { kind, old: old++, new: next++, text: markLine(raw).text };
-    const number = kind === "-" ? old++ : next++, at = kind === "-" ? { old: number } : { new: number };
+    if (kind === " ") { next++; return colored({ kind, old: old++, new: next - 1, text: markLine(raw).text }, "new", next - 1, raw); }
+    const number = kind === "-" ? old++ : next++, at = kind === "-" ? { old: number } : { new: number }, side = kind === "-" ? "old" : "new";
     const spans = structure && (kind === "-" ? structure.lhs : structure.rhs).get(number - 1);
-    if (!structure) return { kind, ...at, text: markLine(raw).text };
-    return spans ? { kind, ...at, ...markLine(raw, spans) } : { kind, ...at, text: markLine(raw).text, quiet: true };
+    if (!structure) return colored({ kind, ...at, text: markLine(raw).text }, side, number, raw);
+    return spans ? colored({ kind, ...at, ...markLine(raw, spans) }, side, number, raw) : { kind, ...at, text: markLine(raw).text, quiet: true };
   });
 }
 
 // A review thread's diff hunk as rows, without the line numbers.
-export function hunkRows(hunk, structure = null) {
-  return diffLines((hunk ?? "").split("\n"), structure).map(({ old: _old, new: _new, ...row }) => row);
+export function hunkRows(hunk, structure = null, syntax = null) {
+  return diffLines((hunk ?? "").split("\n"), structure, syntax).map(({ old: _old, new: _new, ...row }) => row);
+}
+
+// A hunk's own lines colored, for when the files it is of can't be read: each
+// side's lines are colored as one text (`color`: text → spans per line) and
+// put at their line numbers. { old, new }, as diffLines takes it.
+export function hunkSyntax(hunk, color) {
+  const sides = { old: [], new: [] };
+  for (const row of diffLines((hunk ?? "").split("\n"))) {
+    if (row.kind === "@") continue;
+    const raw = row.text;
+    if (row.kind !== "+") sides.old.push([row.old, raw]);
+    if (row.kind !== "-") sides.new.push([row.new, raw]);
+  }
+  const place = (lines) => {
+    const spans = color(lines.map(([, raw]) => raw).join("\n")), out = [];
+    if (!spans) return null;
+    lines.forEach(([number], i) => { out[number - 1] = spans[i] ?? []; });
+    return out;
+  };
+  return { old: place(sides.old), new: place(sides.new) };
 }
 
 // ---- reviewing the checkout's own changes (the panel's "local changes")

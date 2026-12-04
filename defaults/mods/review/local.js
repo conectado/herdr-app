@@ -6,8 +6,9 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, TextView } from "gpui-base";
 import { agents, exec, hc, run, theme, notify, settings, checking, readTextFile, window } from "herdr";
-import { commentRow, contextPrompt, diffLines, localFiles, localPrompt, parseContext, snippetOf, structureOf } from "./shape.js";
+import { pieces, commentRow, contextPrompt, diffLines, localFiles, localPrompt, parseContext, snippetOf, structureOf } from "./shape.js";
 import { ask, askSession } from "./ask.js";
+import { colorsOf, SYNTAX } from "./colors.js";
 
 // Reads write nothing under .git, as in the changes mod.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
@@ -92,11 +93,11 @@ function readDiff(view, at, file, cx) {
   cx.spawn(async (cx) => {
     let got;
     try {
-      let lines, structure = null;
+      let lines, structure = null, syntax = null;
       if (file.fresh) {
         const text = await readTextFile(`${at.folder}/${file.path}`).catch(() => null);
         if (text === null || text.includes("\0")) lines = null;
-        else { const all = text.replace(/\n$/, "").split("\n"); lines = [`@@ -0,0 +1,${all.length} @@`, ...all.map((l) => `+${l}`)]; }
+        else { syntax = { old: null, new: colorsOf(file.path, text) }; const all = text.replace(/\n$/, "").split("\n"); lines = [`@@ -0,0 +1,${all.length} @@`, ...all.map((l) => `+${l}`)]; }
       } else {
         const r = await exec("git", [...READ, "diff", rev, "--no-ext-diff", "--no-textconv", "--no-color", "--", file.path], { cwd: at.folder });
         if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").at(-1) || "git diff failed.");
@@ -110,7 +111,15 @@ function readDiff(view, at, file, cx) {
           } catch {}
         }
       }
-      got = lines ? { rows: diffLines(lines.slice(0, ROWS).map((l) => (l.length > 2000 ? `${l.slice(0, 2000)}…` : l)), structure), language: structure?.language ?? null, cut: lines.length > ROWS }
+      // Each side's whole file is colored, so a line inside a long comment or string reads as one.
+      if (lines && !file.fresh) {
+        const [before, after] = await Promise.all([
+          file.status !== "A" ? exec("git", [...READ, "show", `${rev}:${file.path}`], { cwd: at.folder }).then((r) => (r.code === 0 ? r.stdout : null), () => null) : null,
+          file.status !== "D" ? readTextFile(`${at.folder}/${file.path}`).catch(() => null) : null,
+        ]);
+        syntax = { old: colorsOf(file.path, before), new: colorsOf(file.path, after) };
+      }
+      got = lines ? { rows: diffLines(lines.slice(0, ROWS).map((l) => (l.length > 2000 ? `${l.slice(0, 2000)}…` : l)), structure, syntax), language: structure?.language ?? null, cut: lines.length > ROWS }
         : { rows: [], none: file.binary ? "A binary file." : "Nothing to show as text." };
     } catch (e) {
       got = { error: String(e?.message ?? e) };
@@ -278,20 +287,14 @@ export function renderLocal(view, space, folder, base, back, cx) {
   const line = (file, fi, row, i) => {
     if (row.kind === "@") return div().px(8).py(1).font_family(mono).text_size(11).text_color(t.dim).bg(t.raised).truncate().child(row.text);
     const side = row.kind === "-" ? "old" : "new", tone = row.kind === "+" ? t.ansi2 : row.kind === "-" ? t.ansi1 : null;
-    const parts = [];
-    let from = 0;
-    for (const [start, end] of row.marks ?? []) {
-      if (start > from) parts.push(div().flex_none().child(row.text.slice(from, start)));
-      parts.push(div().flex_none().rounded(3).bg(tone + "50").text_color(t.foreground).child(row.text.slice(start, end)));
-      from = end;
-    }
-    if (from < row.text.length) parts.push(div().flex_none().child(row.text.slice(from)));
+    const parts = pieces(row.text, row.tokens, row.marks).map((piece) => div().flex_none().when(piece.lit, (el) => el.rounded(3).bg(tone + "50").text_color(t.foreground))
+      .when(Boolean(piece.name && SYNTAX[piece.name]), (el) => el.text_color(t[SYNTAX[piece.name]])).child(piece.text));
     const plain = tone && !row.marks && !row.quiet; // no difftastic: the whole line is tinted
     return h_flex().id(`local-l-${fi}-${i}`).w_full().gap(6).font_family(mono).text_size(11).cursor_pointer()
       .when(Boolean(tone) && !row.quiet, (el) => el.bg(tone + (plain ? "18" : "12"))).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => begin({ path: file.path, side, line: row[side], code: row.text }, cx))
       .child(div().w(34).flex_none().text_right().text_color(row.quiet || !tone ? t.dim : tone).child(String(row[side])))
-      .child(h_flex().flex_1().min_w(0).overflow_hidden().text_color(row.quiet ? t.dim : plain ? tone : t.muted).children(parts));
+      .child(h_flex().flex_1().min_w(0).overflow_hidden().text_color(row.quiet ? t.dim : plain && !row.tokens ? tone : t.muted).children(parts));
   };
 
   const fileView = (file, fi) => {

@@ -5,9 +5,10 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { spaces, panes, agents, layout, hc, exec, run, openOverlay, theme, shared, setShared, window, notify, knownAgents, checking, settings } from "herdr";
 import { pull as readPull, jobLog } from "./github.js";
-import { commitsOf, fixPrompt, hunkRows, orderThreads, parseRank, rankPrompt, stageOf, structureOf, TRAILER } from "./shape.js";
+import { hunkSyntax, pieces, commitsOf, fixPrompt, hunkRows, orderThreads, parseRank, rankPrompt, stageOf, structureOf, TRAILER } from "./shape.js";
 import { ask } from "./ask.js";
 import { inCheckout } from "./git.js";
+import { colorsOf, SYNTAX } from "./colors.js";
 import { initLocal, localMode, renderLocal, setLocalMode } from "./local.js";
 
 const SPACES = "review.spaces", CHOICE = "review.choice", ALIVE = "review.alive";
@@ -162,20 +163,29 @@ function load(view, on, cx, quiet = false, rendering = false) {
 // the thread's hunk is of: asked once per thread, of the checkout, when `difft`
 // is installed and the commit is there. view.structures[id] is { loading } | { structure } (null: the plain hunk).
 // Called while rendering, so it only notifies once something was waited for.
+// Its syntax colors come from each side's whole file at those commits; until
+// then, and when they aren't in the checkout, from the hunk's own lines.
 function readStructure(view, on, pr, th, cx) {
   if (view.structures[th.id] || checking()) return;
-  view.structures[th.id] = { loading: true };
-  if (!on.folder || !th.commit || !pr.base || view.plain) { view.structures[th.id] = { structure: null }; return; }
+  const first = view.structures[th.id] = { loading: true, structure: null, syntax: hunkSyntax(th.hunk, (text) => colorsOf(th.path, text)) };
+  if (!on.folder || !th.commit || !pr.base) return;
   cx.spawn(async (cx) => {
-    let structure = null;
+    const git = (args) => exec("git", ["--no-optional-locks", ...args], { cwd: on.folder });
+    const show = (rev) => git(["show", `${rev}:${th.path}`]).then((r) => (r.code === 0 ? r.stdout : null), () => null);
+    let structure = null, syntax = first.syntax;
     try {
-      const r = await exec("env", ["DFT_UNSTABLE=yes", "DFT_PARSE_ERROR_LIMIT=20", "git", "--no-optional-locks", "-c", "diff.external=difft --display json", "diff", `origin/${pr.base}...${th.commit}`, "--ext-diff", "--no-textconv", "--", th.path], { cwd: on.folder, timeout: 10000 });
-      if (r.code === 0) structure = structureOf(r.stdout);
-      // No difft here: not asked again until the app restarts.
-      else if (/difft/.test(r.stderr) && /not found|No such file|cannot run/i.test(r.stderr)) view.plain = true;
+      if (!view.plain) {
+        const r = await exec("env", ["DFT_UNSTABLE=yes", "DFT_PARSE_ERROR_LIMIT=20", "git", "--no-optional-locks", "-c", "diff.external=difft --display json", "diff", `origin/${pr.base}...${th.commit}`, "--ext-diff", "--no-textconv", "--", th.path], { cwd: on.folder, timeout: 10000 });
+        if (r.code === 0) structure = structureOf(r.stdout);
+        // No difft here: not asked again until the app restarts.
+        else if (/difft/.test(r.stderr) && /not found|No such file|cannot run/i.test(r.stderr)) view.plain = true;
+      }
+      const base = await git(["merge-base", `origin/${pr.base}`, th.commit]);
+      const [before, after] = await Promise.all([base.code === 0 ? show(base.stdout.trim()) : null, show(th.commit)]);
+      syntax = { old: colorsOf(th.path, before) ?? syntax.old, new: colorsOf(th.path, after) ?? syntax.new };
     } catch {}
-    view.structures[th.id] = { structure };
-    if (structure) cx.notify();
+    view.structures[th.id] = { structure, syntax };
+    cx.notify();
   });
 }
 
@@ -313,22 +323,17 @@ export function renderPanel(view, cx) {
   // With difftastic, only what changed on a line is lit and a line whose layout alone changed is dimmed.
   const hunkLine = (row) => {
     const tone = row.kind === "+" ? t.ansi2 : row.kind === "-" ? t.ansi1 : null, sign = row.kind === "@" ? "" : row.kind;
-    if (!row.marks && !row.quiet) return div().px(8).whitespace_nowrap().overflow_hidden().text_color(tone ?? (row.kind === "@" ? t.dim : t.muted)).child(`${sign}${row.text}`);
-    const parts = [div().flex_none().text_color(row.quiet ? t.dim : tone).child(sign)];
-    let from = 0;
-    for (const [start, end] of row.marks ?? []) {
-      if (start > from) parts.push(div().flex_none().child(row.text.slice(from, start)));
-      parts.push(div().flex_none().rounded(3).bg(tone + "50").text_color(t.foreground).child(row.text.slice(start, end)));
-      from = end;
-    }
-    if (from < row.text.length) parts.push(div().flex_none().child(row.text.slice(from)));
-    return h_flex().px(8).overflow_hidden().text_color(row.quiet ? t.dim : t.muted).when(!row.quiet, (el) => el.bg(tone + "12")).children(parts);
+    if (!row.marks && !row.quiet && !row.tokens) return div().px(8).whitespace_nowrap().overflow_hidden().text_color(tone ?? (row.kind === "@" ? t.dim : t.muted)).child(`${sign}${row.text}`);
+    // Colored by syntax; the changed parts lit when difftastic says which they are, else the line tinted.
+    const parts = [div().flex_none().text_color(row.quiet || !tone ? t.dim : tone).child(sign), ...pieces(row.text, row.tokens, row.marks).map((piece) => div().flex_none()
+      .when(piece.lit, (el) => el.rounded(3).bg(tone + "50").text_color(t.foreground)).when(Boolean(piece.name && SYNTAX[piece.name]), (el) => el.text_color(t[SYNTAX[piece.name]])).child(piece.text))];
+    return h_flex().px(8).overflow_hidden().text_color(row.quiet ? t.dim : t.muted).when(Boolean(tone) && !row.quiet, (el) => el.bg(tone + (row.marks ? "12" : "18"))).children(parts);
   };
-  const hunkView = (th, id) => { readStructure(view, on, pr, th, cx); const structure = view.structures[th.id]?.structure ?? null; return v_flex().id(`hunk-${id}`).py(5).rounded(6).bg(t.background).border_1().border_color(t.border).overflow_hidden()
+  const hunkView = (th, id) => { readStructure(view, on, pr, th, cx); const structure = view.structures[th.id]?.structure ?? null, syntax = view.structures[th.id]?.syntax ?? null; return v_flex().id(`hunk-${id}`).py(5).rounded(6).bg(t.background).border_1().border_color(t.border).overflow_hidden()
     .font_family(settings().font_family ?? "JetBrains Mono").text_size(11)
     .child(h_flex().px(8).pb(3).gap(8).text_color(t.dim).child(div().flex_1().min_w(0).truncate().child(`${th.path}${th.line ? `:${th.line}` : ""}`))
       .when(Boolean(structure), (el) => el.child(div().flex_none().text_size(10).child(`difftastic · ${structure.language}`))))
-    .children(hunkRows(th.hunk, structure).slice(-9).map(hunkLine)); };
+    .children(hunkRows(th.hunk, structure, syntax).slice(-9).map(hunkLine)); };
 
   const check = (c) => {
     const id = `check-${pr.number}-${c.id}`, isOpen = open[id] ?? false, failed = c.state === "failure" && Boolean(c.job), log = failed ? view.logs[c.job] : null;

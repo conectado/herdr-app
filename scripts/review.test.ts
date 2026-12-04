@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { stageOf, commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
-import { contextPrompt, parseContext, snippetOf, commentRow, diffLines, localFiles, localPrompt, hunkRows, markLine, structureOf } from "../defaults/mods/review/shape.js";
+import { hunkSyntax, pieces, syntaxTokens, contextPrompt, parseContext, snippetOf, commentRow, diffLines, localFiles, localPrompt, hunkRows, markLine, structureOf } from "../defaults/mods/review/shape.js";
 
 const node = (over: Record<string, unknown> = {}) => ({
   number: 7, title: "Fix it", url: "https://github.com/Acme/app/pull/7", isDraft: false, updatedAt: "2026-12-01T10:00:00Z",
@@ -271,4 +271,19 @@ test("context on a place: what is asked, what comes back, and a related place's 
   const lines = snippetOf("a\nb\n\tc\nd\ne\n", 3, 1, 1);
   expect(lines).toEqual([{ number: 2, text: "b", at: false }, { number: 3, text: "    c", at: true }, { number: 4, text: "d", at: false }]);
   expect(snippetOf("a\nb", 99, 1, 1).at(-1)).toEqual({ number: 2, text: "b", at: true });
+});
+
+test("diff rows carry their syntax, from each side's file or from the hunk's own lines", () => {
+  expect(syntaxTokens("\tlet x = 1;", [[1, 4, "keyword"]])).toEqual([[4, 7, "keyword"]]);
+  expect(pieces("let x", [[0, 3, "keyword"]], [[4, 5]])).toEqual([{ text: "let", name: "keyword", lit: false }, { text: " ", name: null, lit: false }, { text: "x", name: null, lit: true }]);
+  const hunk = "@@ -4,2 +4,2 @@\n ctx\n-let a;\n+let b;";
+  const syntax = { old: [, , , [], [[0, 3, "keyword"]]], new: [, , , [], [[0, 3, "keyword"]]] };
+  expect(hunkRows(hunk, null, syntax)[2]).toEqual({ kind: "-", text: "let a;", tokens: [[0, 3, "keyword"]] });
+  expect(diffLines(hunk.split("\n"), null, syntax)[3]).toEqual({ kind: "+", new: 5, text: "let b;", tokens: [[0, 3, "keyword"]] });
+  // From the hunk alone: each side colored as one text, the spans put at the lines' numbers.
+  const colored = hunkSyntax(hunk, (text: string) => text.split("\n").map((l) => (l.startsWith("let") ? [[0, 3, "keyword"]] : [])));
+  expect(colored.old[4]).toEqual([[0, 3, "keyword"]]);
+  expect(colored.new[3]).toEqual([]);
+  expect(hunkRows(hunk, null, colored)[3]).toEqual({ kind: "+", text: "let b;", tokens: [[0, 3, "keyword"]] });
+  expect(hunkSyntax(hunk, () => null)).toEqual({ old: null, new: null });
 });
