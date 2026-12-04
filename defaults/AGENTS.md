@@ -322,7 +322,8 @@ again when the panel or the space comes back into view. The page button in
 the panel's header turns it, for that space, into a review of the checkout's
 own changes (`review/local.js`): Uncommitted, or Whole branch against the
 pull's base (else `origin/HEAD`), as files that fold open on their diff.
-Clicking a line, a file's pen or Overall comment leaves a comment, kept by
+A file's box ticks it as seen (and folds it); the tick clears itself when
+the file's diff changes. Clicking a line, a file's pen or Overall comment leaves a comment, kept by
 folder in the mod's storage; Send to Claude hands them all, each with its
 place and line, to the space's session (a new one when there is none) and
 clears them. Nothing of it goes to GitHub. When a pull of

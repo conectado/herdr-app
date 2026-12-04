@@ -15,9 +15,16 @@ const ROWS = 800;
 
 const icon = (name, size = 13) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 const read = (key) => { try { return JSON.parse(localStorage.getItem(key) ?? "{}") ?? {}; } catch { return {}; } };
-// What is kept of a folder's review: { scope: "uncommitted" | "branch", comments: [{ id, path?, side?, line?, code?, body }] }.
+// What is kept of a folder's review: { scope: "uncommitted" | "branch", comments: [{ id, path?, side?, line?, code?, body }],
+// seen: { [scope]: { [path]: the sum of the file's diff when it was ticked } } }.
 const kept = (folder) => ({ scope: "uncommitted", comments: [], ...(read("local")[folder] ?? {}) });
 const keep = (folder, change) => localStorage.setItem("local", JSON.stringify({ ...read("local"), [folder]: { ...kept(folder), ...change } }));
+
+// A file's diff as a sum (a new file's own content): a file ticked as seen stays so only while this holds.
+async function sumOf(at, rev, file) {
+  const r = await exec("sh", ["-c", file.fresh ? 'cksum < "$2"' : 'git --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff "$1" -- "$2" | cksum', "sum", rev, file.path], { cwd: at.folder });
+  return r.stdout.trim();
+}
 
 // Whether a space's panel shows its local changes instead of its pull request.
 export const localMode = (space) => Boolean(read("mode")[space]);
@@ -27,7 +34,7 @@ export function setLocalMode(space, on, cx) {
 }
 
 export function initLocal(view, cx, showing) {
-  view.local = { at: null, files: [], diffs: {}, sig: null, loading: false, error: null, draft: null, rev: null, base: null };
+  view.local = { at: null, files: [], diffs: {}, sums: {}, sig: null, loading: false, error: null, draft: null, rev: null, base: null };
   view.localInput = TextareaState.new({ value: "", placeholder: "Your comment", rows: 3 });
   if (checking()) return;
   // The checkout changes under the review (the session edits it): looked at every few seconds while it shows.
@@ -60,8 +67,12 @@ function refresh(view, cx) {
       if (view.local.at?.key !== at.key) return;
       const sig = JSON.stringify([rev, names.stdout, fresh.stdout, sum.stdout]);
       if (sig !== local.sig) {
-        const open = Object.keys(local.diffs);
-        Object.assign(local, { sig, rev, base, files: localFiles(names.stdout, stats.stdout, fresh.stdout), diffs: {} });
+        const open = Object.keys(local.diffs), files = localFiles(names.stdout, stats.stdout, fresh.stdout);
+        // The files ticked as seen: what each one's diff sums to now.
+        const ticked = files.filter((f) => kept(at.folder).seen?.[at.scope]?.[f.path] !== undefined);
+        const sums = Object.fromEntries(await Promise.all(ticked.map(async (f) => [f.path, await sumOf(at, rev, f).catch(() => "")])));
+        if (view.local.at?.key !== at.key) return;
+        Object.assign(local, { sig, rev, base, files, sums, diffs: {} });
         for (const path of open) { const file = local.files.find((f) => f.path === path); if (file) readDiff(view, at, file, cx); }
       }
       local.error = null;
@@ -140,10 +151,25 @@ export function renderLocal(view, space, folder, base, back, cx) {
   const t = theme(), local = view.local, state = kept(folder), comments = state.comments, mono = settings().font_family ?? "JetBrains Mono";
   const key = JSON.stringify([folder, state.scope, base]);
   if (local.at?.key !== key) {
-    Object.assign(local, { at: { key, folder, scope: state.scope, base }, files: [], diffs: {}, sig: null, error: null, draft: null, rev: null, loading: false });
+    Object.assign(local, { at: { key, folder, scope: state.scope, base }, files: [], diffs: {}, sums: {}, sig: null, error: null, draft: null, rev: null, loading: false });
     if (!checking()) refresh(view, cx);
   }
-  const at = local.at, open = read("open");
+  const at = local.at, open = read("open"), ticks = state.seen?.[state.scope] ?? {};
+  // Seen: ticked, and the file's diff is still what it was then.
+  const seen = (file) => ticks[file.path] !== undefined && local.sums[file.path] === ticks[file.path];
+  const tick = (file, cx) => {
+    const was = seen(file), rev = local.rev, put = (mine) => keep(folder, { seen: { ...kept(folder).seen, [state.scope]: mine } });
+    if (was) { const { [file.path]: _gone, ...rest } = ticks; put(rest); return cx.notify(); }
+    // Ticking a file folds it: on to the next one.
+    localStorage.setItem("open", JSON.stringify({ ...read("open"), [`${folder}\n${file.path}`]: false }));
+    cx.spawn(async (cx) => {
+      const sum = await sumOf(at, rev, file).catch(() => "");
+      if (view.local.at?.key !== at.key) return;
+      local.sums[file.path] = sum;
+      put({ ...(kept(folder).seen?.[state.scope] ?? {}), [file.path]: sum });
+      cx.notify();
+    });
+  };
   const button = (id, name, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.muted)
     .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(label).on_click(action).child(name === "spinner" ? svg("mods/workspace-chrome/spinner.svg").size(13).spin(900) : icon(name));
   const small = (id, label, tip, strong, action) => h_flex().id(id).h(22).px(7).flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
@@ -195,7 +221,7 @@ export function renderLocal(view, space, folder, base, back, cx) {
   };
 
   const fileView = (file, fi) => {
-    const id = `local-f-${file.path}`, isOpen = Boolean(open[`${folder}\n${file.path}`]), diff = local.diffs[file.path], mine = comments.filter((c) => c.path === file.path);
+    const id = `local-f-${file.path}`, done = seen(file), isOpen = Boolean(open[`${folder}\n${file.path}`]), diff = local.diffs[file.path], mine = comments.filter((c) => c.path === file.path);
     const parts = file.path.split("/"), name = parts.pop();
     // Comments by the row they are on; the ones whose line is gone or reads differently stay on top.
     const placed = new Map(), adrift = [];
@@ -214,12 +240,16 @@ export function renderLocal(view, space, folder, base, back, cx) {
       .child(h_flex().id(id).min_h(28).px(8).gap(6).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).on_click(toggle)
         .child(icon(isOpen ? "chevron-down" : "chevron-right", 11).text_color(t.dim))
         .child(div().w(10).flex_none().text_size(11).text_color(file.status === "A" ? t.ansi2 : file.status === "D" ? t.ansi1 : t.blocked).child(file.status))
-        .child(h_flex().flex_1().min_w(0).tooltip(file.path).child(div().min_w(0).truncate().text_color(t.dim).child(parts.length ? `${parts.join("/")}/` : "")).child(div().flex_none().max_w(220).truncate().child(name)))
+        .child(h_flex().flex_1().min_w(0).tooltip(file.path).child(div().min_w(0).truncate().text_color(t.dim).child(parts.length ? `${parts.join("/")}/` : "")).child(div().flex_none().max_w(220).truncate().when(done, (el) => el.text_color(t.dim)).child(name)))
         .when(mine.length > 0, (el) => el.child(div().flex_none().px(5).rounded(8).bg(t.accent).text_size(10.5).text_color(t.background).child(String(mine.length))))
         .when(file.add > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${file.add}`)))
         .when(file.del > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${file.del}`)))
         .child(div().id(`${id}-say`).size(20).flex_none().flex().items_center().justify_center().rounded(5).text_color(t.dim).hover((s) => s.bg(t.raised).text_color(t.foreground))
-          .tooltip("Comment on the file").on_click((_e, cx) => { cx.stop_propagation(); begin({ path: file.path }, cx); }).child(icon("square-pen", 11))))
+          .tooltip("Comment on the file").on_click((_e, cx) => { cx.stop_propagation(); begin({ path: file.path }, cx); }).child(icon("square-pen", 11)))
+        .child(div().id(`${id}-seen`).size(16).flex_none().flex().items_center().justify_center().rounded(4).border_1().border_color(done ? t.ansi2 : t.dim)
+          .when(done, (el) => el.bg(t.ansi2).text_color(t.background)).hover((s) => s.border_color(t.foreground))
+          .tooltip(done ? "Seen. It unticks itself if the file changes" : ticks[file.path] !== undefined ? "Changed since you ticked it: tick again once looked at" : "Tick as seen")
+          .on_click((_e, cx) => { cx.stop_propagation(); tick(file, cx); }).when(done, (el) => el.child(icon("check", 11)))))
       .children(mine.filter((c) => !c.line).map(said))
       .when(same(local.draft, { path: file.path }), (el) => el.child(editor()))
       .when(isOpen, (el) => el.child(v_flex().mx(6).mb(6).py(3).rounded(6).bg(t.background).border_1().border_color(t.border).overflow_hidden()
@@ -242,7 +272,7 @@ export function renderLocal(view, space, folder, base, back, cx) {
       .child(pick("local-uncommitted", "Uncommitted", "What is not committed yet", "uncommitted"))
       .child(pick("local-branch", "Whole branch", `Everything on this branch against ${local.base ?? base ?? "its base"}, uncommitted changes included`, "branch"))
       .child(div().flex_1())
-      .child(div().text_size(11).text_color(t.dim).child(`${local.files.length} ${local.files.length === 1 ? "file" : "files"}`))
+      .child(div().text_size(11).text_color(t.dim).child(`${local.files.filter(seen).length}/${local.files.length} seen`))
       .child(div().text_size(11).text_color(t.ansi2).child(`+${add_}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`)))
     .child(h_flex().flex_none().px(12).pb(8).gap(6).items_center()
       .child(small("local-send", local.sending ? "Sending…" : `Send ${comments.length || ""} to Claude`.replace("  ", " "), comments.length ? "Hand these comments to the space's session, which answers each. Nothing goes to GitHub" : "Click a line, a file's pen or Overall to leave a comment first", comments.length > 0, (cx) => send(view, space, at, cx)))
