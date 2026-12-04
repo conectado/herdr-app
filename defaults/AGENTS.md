@@ -145,6 +145,11 @@ the highlighted line shows where it will land.
   terminal (core crash, reboot, logout) gets a shell in its last folder,
   with the same address; its original command is never run again. Splits
   and mod panes stay. An exited or killed terminal is closed, not restarted.
+  Claude Code is the exception, and the tab bar's doing (`sheet-tabs/revive.js`):
+  it notes the panes Claude Code runs in and their sessions (shared
+  `"revive.claude"`), and when one comes back as a shell after such a loss it
+  types `claude --resume <session>` there (`--continue` when the session isn't
+  known). Quitting Claude Code yourself starts nothing again.
   Focus, zoom, recent spaces, settled tabs and seen attention stay on this screen.
 - Every terminal is a core terminal. Herdr labels the ones it starts with
   `herdr.space=<id>` and `herdr.tab=<id>`. **A terminal with those
