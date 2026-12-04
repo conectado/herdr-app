@@ -1,0 +1,259 @@
+// The checkout's own changes, reviewed as a pull request is: its files, each a
+// fold with its diff, and comments left on a line, on a file or on the whole
+// change. Nothing here goes to GitHub: Send hands the comments to the space's
+// session, which answers them. The comments wait in this mod's storage, by
+// folder, until they are sent or removed.
+import { div, svg } from "gpui-kit";
+import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
+import { agents, exec, hc, run, theme, notify, settings, checking, readTextFile, window } from "herdr";
+import { commentRow, diffLines, localFiles, localPrompt, structureOf } from "./shape.js";
+
+// Reads write nothing under .git, as in the changes mod.
+const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
+// A file's diff is drawn whole, not as a list of what is on screen: past this many lines it is cut.
+const ROWS = 800;
+
+const icon = (name, size = 13) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
+const read = (key) => { try { return JSON.parse(localStorage.getItem(key) ?? "{}") ?? {}; } catch { return {}; } };
+// What is kept of a folder's review: { scope: "uncommitted" | "branch", comments: [{ id, path?, side?, line?, code?, body }] }.
+const kept = (folder) => ({ scope: "uncommitted", comments: [], ...(read("local")[folder] ?? {}) });
+const keep = (folder, change) => localStorage.setItem("local", JSON.stringify({ ...read("local"), [folder]: { ...kept(folder), ...change } }));
+
+// Whether a space's panel shows its local changes instead of its pull request.
+export const localMode = (space) => Boolean(read("mode")[space]);
+export function setLocalMode(space, on, cx) {
+  localStorage.setItem("mode", JSON.stringify({ ...read("mode"), [space]: on }));
+  cx.notify();
+}
+
+export function initLocal(view, cx, showing) {
+  view.local = { at: null, files: [], diffs: {}, sig: null, loading: false, error: null, draft: null, rev: null, base: null };
+  view.localInput = TextareaState.new({ value: "", placeholder: "Your comment", rows: 3 });
+  if (checking()) return;
+  // The checkout changes under the review (the session edits it): looked at every few seconds while it shows.
+  cx.timer.every(5000, (cx) => { if (view.local.at && showing() && window()?.active !== false) refresh(view, cx); });
+}
+
+// The files that differ and from what: asked of git, and the open diffs read
+// again when anything moved. Called while rendering, so nothing is notified before the first wait.
+function refresh(view, cx) {
+  const local = view.local, at = local.at;
+  if (!at || local.loading) return;
+  local.loading = true;
+  cx.spawn(async (cx) => {
+    try {
+      const git = (args) => exec("git", [...READ, ...args], { cwd: at.folder });
+      let rev = "HEAD", base = null;
+      if (at.scope === "branch") {
+        base = at.base ?? ((await git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])).stdout.trim() || "origin/main");
+        const common = await git(["merge-base", "HEAD", base]);
+        if (common.code !== 0) throw new Error(`This branch shares no commit with ${base}.`);
+        rev = common.stdout.trim();
+      }
+      const [names, stats, fresh, sum] = await Promise.all([
+        git(["diff", "--name-status", "-z", "--no-renames", rev]), git(["diff", "--numstat", "-z", "--no-renames", rev]),
+        git(["ls-files", "--others", "--exclude-standard", "-z"]),
+        // An edit that keeps the line counts still changes the diff's sum.
+        exec("sh", ["-c", 'git --no-optional-locks -c core.fsmonitor=false diff --no-ext-diff "$1" | cksum', "sum", rev], { cwd: at.folder }),
+      ]);
+      if (names.code !== 0) throw new Error(names.stderr.trim().split("\n").at(-1) || "git could not compare the checkout.");
+      if (view.local.at?.key !== at.key) return;
+      const sig = JSON.stringify([rev, names.stdout, fresh.stdout, sum.stdout]);
+      if (sig !== local.sig) {
+        const open = Object.keys(local.diffs);
+        Object.assign(local, { sig, rev, base, files: localFiles(names.stdout, stats.stdout, fresh.stdout), diffs: {} });
+        for (const path of open) { const file = local.files.find((f) => f.path === path); if (file) readDiff(view, at, file, cx); }
+      }
+      local.error = null;
+    } catch (e) {
+      if (view.local.at?.key === at.key) local.error = String(e?.message ?? e);
+    }
+    local.loading = false;
+    cx.notify();
+  });
+}
+
+// One file's diff as rows, with difftastic's view of it when `difft` is installed: view.local.diffs[path] is { loading } | { rows, language, cut } | { error }.
+function readDiff(view, at, file, cx) {
+  const local = view.local, rev = local.rev;
+  local.diffs[file.path] = { loading: true };
+  cx.spawn(async (cx) => {
+    let got;
+    try {
+      let lines, structure = null;
+      if (file.fresh) {
+        const text = await readTextFile(`${at.folder}/${file.path}`).catch(() => null);
+        if (text === null || text.includes("\0")) lines = null;
+        else { const all = text.replace(/\n$/, "").split("\n"); lines = [`@@ -0,0 +1,${all.length} @@`, ...all.map((l) => `+${l}`)]; }
+      } else {
+        const r = await exec("git", [...READ, "diff", rev, "--no-ext-diff", "--no-textconv", "--no-color", "--", file.path], { cwd: at.folder });
+        if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").at(-1) || "git diff failed.");
+        const all = r.stdout.replace(/\n$/, "").split("\n"), first = all.findIndex((l) => l.startsWith("@@"));
+        lines = first < 0 ? null : all.slice(first);
+        if (lines && !view.plain) {
+          try {
+            const d = await exec("env", ["DFT_UNSTABLE=yes", "git", ...READ, "-c", "diff.external=difft --display json", "diff", rev, "--ext-diff", "--no-textconv", "--", file.path], { cwd: at.folder, timeout: 10000 });
+            if (d.code === 0) structure = structureOf(d.stdout);
+            else if (/difft/.test(d.stderr) && /not found|No such file|cannot run/i.test(d.stderr)) view.plain = true;
+          } catch {}
+        }
+      }
+      got = lines ? { rows: diffLines(lines.slice(0, ROWS).map((l) => (l.length > 2000 ? `${l.slice(0, 2000)}…` : l)), structure), language: structure?.language ?? null, cut: lines.length > ROWS }
+        : { rows: [], none: file.binary ? "A binary file." : "Nothing to show as text." };
+    } catch (e) {
+      got = { error: String(e?.message ?? e) };
+    }
+    if (view.local.at?.key === at.key && view.local.rev === rev) { local.diffs[file.path] = got; cx.notify(); }
+  });
+}
+
+// The comments go to the space's session (Claude Code when there is one), or start one on them.
+function send(view, space, at, cx) {
+  const local = view.local, comments = kept(at.folder).comments;
+  if (!comments.length || local.sending) return;
+  const text = localPrompt({ kind: at.scope, base: local.base, rev: (local.rev ?? "").slice(0, 12) }, comments);
+  const what = `${comments.length} review ${comments.length === 1 ? "comment" : "comments"}`;
+  local.sending = true;
+  cx.notify();
+  cx.spawn(async (cx) => {
+    const here = agents().filter((a) => a.space === space.id), agent = here.find((a) => a.program?.key === "claude") ?? here[0];
+    let problem = null;
+    try {
+      if (!agent) run("tab.new", { space: space.id, argv: view.argv, task: text });
+      else {
+        const r = await hc(["send", agent.address, text]);
+        if (r.code !== 0) problem = r.stderr.trim() || r.stdout.trim() || "The session didn't take it.";
+      }
+    } catch (e) { problem = String(e?.message ?? e); }
+    local.sending = false;
+    if (problem) notify({ title: "Couldn't send the review", body: problem, level: "warning" });
+    else {
+      keep(at.folder, { comments: [] });
+      notify({ title: agent ? `Sent to ${agent.program?.name ?? "the session"}` : "Started a session on the review", body: what });
+    }
+    cx.notify();
+  });
+}
+
+// `folder`: the shown space's checkout. `base`: its pull request's base (origin/<branch>), when it has one. `back`: shows the pull request again.
+export function renderLocal(view, space, folder, base, back, cx) {
+  const t = theme(), local = view.local, state = kept(folder), comments = state.comments, mono = settings().font_family ?? "JetBrains Mono";
+  const key = JSON.stringify([folder, state.scope, base]);
+  if (local.at?.key !== key) {
+    Object.assign(local, { at: { key, folder, scope: state.scope, base }, files: [], diffs: {}, sig: null, error: null, draft: null, rev: null, loading: false });
+    if (!checking()) refresh(view, cx);
+  }
+  const at = local.at, open = read("open");
+  const button = (id, name, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.muted)
+    .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(label).on_click(action).child(name === "spinner" ? svg("mods/workspace-chrome/spinner.svg").size(13).spin(900) : icon(name));
+  const small = (id, label, tip, strong, action) => h_flex().id(id).h(22).px(7).flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
+    .bg(strong ? t.solid : t.background).border_1().border_color(strong ? t.solid : t.border).text_color(strong ? t.solid_foreground : t.muted)
+    .hover((s) => s.opacity(0.85)).tooltip(tip).on_click((_e, cx) => { cx.stop_propagation(); action(cx); }).child(label);
+  const pick = (id, label, tip, kind) => h_flex().id(id).h(20).px(7).flex_none().items_center().rounded(5).text_size(11).cursor_pointer()
+    .when(state.scope === kind, (el) => el.bg(t.raised).text_color(t.foreground)).when(state.scope !== kind, (el) => el.text_color(t.dim))
+    .hover((s) => s.text_color(t.foreground)).tooltip(tip).on_click((_e, cx) => { keep(folder, { scope: kind }); cx.notify(); }).child(label);
+
+  const begin = (draft, cx) => { local.draft = draft; view.localInput.set_value(""); view.localInput.focus(); cx.notify(); };
+  const add = (cx) => {
+    const body = view.localInput.value().trim();
+    if (!body || !local.draft) return;
+    keep(folder, { comments: [...comments, { id: Date.now().toString(36), ...local.draft, body }] });
+    local.draft = null;
+    cx.notify();
+  };
+  const drop = (id, cx) => { keep(folder, { comments: comments.filter((c) => c.id !== id) }); cx.notify(); };
+  const same = (a, b) => Boolean(a) && (a.path ?? null) === (b.path ?? null) && (a.side ?? null) === (b.side ?? null) && (a.line ?? null) === (b.line ?? null);
+  const editor = () => v_flex().id("local-editor").mx(8).my(4).p(6).gap(5).rounded(7).border_1().border_color(t.accent).bg(t.background)
+    .on_key_down((e, cx) => { if (e.key === "escape") { local.draft = null; cx.stop_propagation(); cx.notify(); } })
+    .child(div().h(66).text_size(12.5).child(Textarea.new(view.localInput).size_full().text_color(t.foreground)))
+    .child(h_flex().gap(6).justify_end()
+      .child(small("local-cancel", "Cancel", "Drop this comment", false, (cx) => { local.draft = null; cx.notify(); }))
+      .child(small("local-add", "Add comment", "Keep it with the review; nothing is sent yet", true, add)));
+  const said = (c) => h_flex().id(`local-c-${c.id}`).mx(8).my(3).px(8).py(5).gap(6).items_start().rounded(7).bg(t.raised).border_1().border_color(t.border)
+    .child(div().flex_1().min_w(0).text_size(12.5).child(c.body))
+    .child(div().id(`local-x-${c.id}`).size(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim).cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Remove this comment").on_click((_e, cx) => { cx.stop_propagation(); drop(c.id, cx); }).child(icon("x", 10)));
+
+  // One line of a diff: click it to comment on it. With difftastic, only what changed is lit.
+  const line = (file, fi, row, i) => {
+    if (row.kind === "@") return div().px(8).py(1).font_family(mono).text_size(11).text_color(t.dim).bg(t.raised).truncate().child(row.text);
+    const side = row.kind === "-" ? "old" : "new", tone = row.kind === "+" ? t.ansi2 : row.kind === "-" ? t.ansi1 : null;
+    const parts = [];
+    let from = 0;
+    for (const [start, end] of row.marks ?? []) {
+      if (start > from) parts.push(div().flex_none().child(row.text.slice(from, start)));
+      parts.push(div().flex_none().rounded(3).bg(tone + "50").text_color(t.foreground).child(row.text.slice(start, end)));
+      from = end;
+    }
+    if (from < row.text.length) parts.push(div().flex_none().child(row.text.slice(from)));
+    const plain = tone && !row.marks && !row.quiet; // no difftastic: the whole line is tinted
+    return h_flex().id(`local-l-${fi}-${i}`).w_full().gap(6).font_family(mono).text_size(11).cursor_pointer()
+      .when(Boolean(tone) && !row.quiet, (el) => el.bg(tone + (plain ? "18" : "12"))).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => begin({ path: file.path, side, line: row[side], code: row.text }, cx))
+      .child(div().w(34).flex_none().text_right().text_color(row.quiet || !tone ? t.dim : tone).child(String(row[side])))
+      .child(h_flex().flex_1().min_w(0).overflow_hidden().text_color(row.quiet ? t.dim : plain ? tone : t.muted).children(parts));
+  };
+
+  const fileView = (file, fi) => {
+    const id = `local-f-${file.path}`, isOpen = Boolean(open[`${folder}\n${file.path}`]), diff = local.diffs[file.path], mine = comments.filter((c) => c.path === file.path);
+    const parts = file.path.split("/"), name = parts.pop();
+    // Comments by the row they are on; the ones whose line is gone or reads differently stay on top.
+    const placed = new Map(), adrift = [];
+    if (isOpen && diff?.rows) for (const c of mine.filter((c) => c.line)) {
+      const i = commentRow(diff.rows, c);
+      if (i < 0) adrift.push(c); else placed.set(i, [...(placed.get(i) ?? []), c]);
+    }
+    const toggle = (_e, cx) => {
+      localStorage.setItem("open", JSON.stringify({ ...open, [`${folder}\n${file.path}`]: !isOpen }));
+      if (!isOpen && !local.diffs[file.path]) readDiff(view, at, file, cx);
+      cx.notify();
+    };
+    // A fold left open from before has no diff yet: read once it shows (nothing is notified before the read).
+    if (isOpen && !diff && local.rev && !checking()) readDiff(view, at, file, cx);
+    return v_flex().flex_none()
+      .child(h_flex().id(id).min_h(28).px(8).gap(6).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).on_click(toggle)
+        .child(icon(isOpen ? "chevron-down" : "chevron-right", 11).text_color(t.dim))
+        .child(div().w(10).flex_none().text_size(11).text_color(file.status === "A" ? t.ansi2 : file.status === "D" ? t.ansi1 : t.blocked).child(file.status))
+        .child(h_flex().flex_1().min_w(0).tooltip(file.path).child(div().min_w(0).truncate().text_color(t.dim).child(parts.length ? `${parts.join("/")}/` : "")).child(div().flex_none().max_w(220).truncate().child(name)))
+        .when(mine.length > 0, (el) => el.child(div().flex_none().px(5).rounded(8).bg(t.accent).text_size(10.5).text_color(t.background).child(String(mine.length))))
+        .when(file.add > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${file.add}`)))
+        .when(file.del > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${file.del}`)))
+        .child(div().id(`${id}-say`).size(20).flex_none().flex().items_center().justify_center().rounded(5).text_color(t.dim).hover((s) => s.bg(t.raised).text_color(t.foreground))
+          .tooltip("Comment on the file").on_click((_e, cx) => { cx.stop_propagation(); begin({ path: file.path }, cx); }).child(icon("square-pen", 11))))
+      .children(mine.filter((c) => !c.line).map(said))
+      .when(same(local.draft, { path: file.path }), (el) => el.child(editor()))
+      .when(isOpen, (el) => el.child(v_flex().mx(6).mb(6).py(3).rounded(6).bg(t.background).border_1().border_color(t.border).overflow_hidden()
+        .when(Boolean(diff?.language), (e) => e.child(div().px(8).text_size(10).text_color(t.dim).child(`difftastic · ${diff.language}`)))
+        .when(!diff || diff.loading, (e) => e.child(div().px(8).py(3).text_size(11.5).text_color(t.dim).child("Reading…")))
+        .when(Boolean(diff?.error || diff?.none), (e) => e.child(div().px(8).py(3).text_size(11.5).text_color(diff.error ? t.blocked : t.dim).child(diff.error ?? diff.none)))
+        .children(adrift.map((c) => v_flex().child(div().px(8).text_size(10.5).text_color(t.blocked).child(`line ${c.line} has changed since this comment`)).child(said(c))))
+        .children((diff?.rows ?? []).flatMap((row, i) => [line(file, fi, row, i), ...(placed.get(i) ?? []).map(said),
+          ...(same(local.draft, { path: file.path, side: row.kind === "-" ? "old" : "new", line: row.kind === "@" ? -1 : row[row.kind === "-" ? "old" : "new"] }) && local.draft.code === row.text ? [editor()] : [])]))
+        .when(Boolean(diff?.cut), (e) => e.child(div().px(8).py(3).text_size(11).text_color(t.dim).child(`Only the first ${ROWS} lines are shown.`)))));
+  };
+
+  const whole = comments.filter((c) => !c.path), add_ = local.files.reduce((n, f) => n + f.add, 0), del = local.files.reduce((n, f) => n + f.del, 0);
+  return v_flex().id("review-panel").size_full().min_w(0).text_size(12.5).text_color(t.foreground)
+    .child(h_flex().h(32).flex_none().pl(14).pr(8).gap(4).items_center()
+      .child(div().flex_1().min_w(0).truncate().font_medium().child("Review · local changes"))
+      .child(button("local-refresh", local.loading ? "spinner" : "clock", "Look at the checkout again", (_e, cx) => { local.sig = null; refresh(view, cx); cx.notify(); }))
+      .child(button("local-back", "git-compare", "Back to the pull request", (_e, cx) => { local.at = null; back(cx); })))
+    .child(h_flex().flex_none().px(12).pb(6).gap(4).items_center()
+      .child(pick("local-uncommitted", "Uncommitted", "What is not committed yet", "uncommitted"))
+      .child(pick("local-branch", "Whole branch", `Everything on this branch against ${local.base ?? base ?? "its base"}, uncommitted changes included`, "branch"))
+      .child(div().flex_1())
+      .child(div().text_size(11).text_color(t.dim).child(`${local.files.length} ${local.files.length === 1 ? "file" : "files"}`))
+      .child(div().text_size(11).text_color(t.ansi2).child(`+${add_}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`)))
+    .child(h_flex().flex_none().px(12).pb(8).gap(6).items_center()
+      .child(small("local-send", local.sending ? "Sending…" : `Send ${comments.length || ""} to Claude`.replace("  ", " "), comments.length ? "Hand these comments to the space's session, which answers each. Nothing goes to GitHub" : "Click a line, a file's pen or Overall to leave a comment first", comments.length > 0, (cx) => send(view, space, at, cx)))
+      .child(small("local-overall", "Overall comment", "A comment on the change as a whole", false, (cx) => begin({}, cx)))
+      .child(div().flex_1())
+      .when(comments.length > 0, (el) => el.child(small("local-clear", "Discard all", "Remove every comment of this review", false, (cx) => { keep(folder, { comments: [] }); cx.notify(); }))))
+    .child(v_flex().id("local-body").flex_1().min_h(0).px(6).pb(10).gap(1).overflow_y_scrollbar()
+      .children(whole.map(said))
+      .when(same(local.draft, {}), (el) => el.child(editor()))
+      .when(Boolean(local.error), (el) => el.child(div().px(8).py(4).text_size(12).text_color(t.blocked).child(local.error)))
+      .when(!local.error && !local.files.length, (el) => el.child(div().px(8).py(4).text_size(12).text_color(t.dim)
+        .child(local.sig === null ? "Looking at the checkout…" : state.scope === "branch" ? "This branch has no changes against its base." : "Nothing is uncommitted here.")))
+      .children(local.files.map(fileView)));
+}

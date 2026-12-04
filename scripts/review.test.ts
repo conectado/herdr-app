@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { stageOf, commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
-import { hunkRows, markLine, structureOf } from "../defaults/mods/review/shape.js";
+import { commentRow, diffLines, localFiles, localPrompt, hunkRows, markLine, structureOf } from "../defaults/mods/review/shape.js";
 
 const node = (over: Record<string, unknown> = {}) => ({
   number: 7, title: "Fix it", url: "https://github.com/Acme/app/pull/7", isDraft: false, updatedAt: "2026-12-01T10:00:00Z",
@@ -232,4 +232,29 @@ test("a thread's hunk takes difftastic's spans by the hunk's own line numbers", 
   expect(hunkRows(hunk)[2]).toEqual({ kind: "-", text: "    let x = 1;" });
   expect(structureOf(JSON.stringify({ language: "Text", status: "changed", chunks: [] }))).toBeNull();
   expect(markLine("a\tb é y", [[7, 8]])).toEqual({ text: "a   b é y", marks: [[8, 9]] });
+});
+
+test("local changes: files, numbered rows, where a comment sits and what the session is told", () => {
+  const files = localFiles("M\0src/a.rs\0D\0old.txt\0", "3\t1\tsrc/a.rs\0" + "0\t9\told.txt\0" , "new.md\0");
+  expect(files).toEqual([
+    { path: "new.md", status: "A", add: 0, del: 0, fresh: true, binary: false },
+    { path: "old.txt", status: "D", add: 0, del: 9, fresh: false, binary: false },
+    { path: "src/a.rs", status: "M", add: 3, del: 1, fresh: false, binary: false },
+  ]);
+  const rows = diffLines(["@@ -4,3 +4,3 @@", " ctx", "-\told();", "+\tnew();", " end"]);
+  expect(rows[1]).toEqual({ kind: " ", old: 4, new: 4, text: "ctx" });
+  expect(rows[2]).toEqual({ kind: "-", old: 5, text: "    old();" });
+  expect(rows[3]).toEqual({ kind: "+", new: 5, text: "    new();" });
+  expect(rows[4]).toEqual({ kind: " ", old: 6, new: 6, text: "end" });
+  expect(commentRow(rows, { side: "new", line: 5, code: "    new();" })).toBe(3);
+  expect(commentRow(rows, { side: "old", line: 5, code: "old();" })).toBe(2);
+  expect(commentRow(rows, { side: "new", line: 5, code: "rewritten();" })).toBe(-1); // the line reads differently now
+  const prompt = localPrompt({ kind: "uncommitted" }, [
+    { path: "src/a.rs", side: "new", line: 5, code: "    new();", body: "Why not reuse helper()?\nIt already does this." },
+    { path: "old.txt", body: "Should this really go?" }, { body: "Add tests." }]);
+  expect(prompt).toContain("1. src/a.rs:5\n   > new();\n   Why not reuse helper()?\n   It already does this.");
+  expect(prompt).toContain("2. old.txt (the file)\n   Should this really go?");
+  expect(prompt).toContain("3. On the change as a whole\n   Add tests.");
+  expect(prompt).toContain("Do not commit or push.");
+  expect(localPrompt({ kind: "branch", base: "origin/main", rev: "abc123" }, [{ body: "x" }])).toContain("against origin/main (`git diff abc123`");
 });

@@ -8,6 +8,7 @@ import { pull as readPull, jobLog } from "./github.js";
 import { commitsOf, fixPrompt, hunkRows, orderThreads, parseRank, rankPrompt, stageOf, structureOf, TRAILER } from "./shape.js";
 import { ask } from "./ask.js";
 import { inCheckout } from "./git.js";
+import { initLocal, localMode, renderLocal, setLocalMode } from "./local.js";
 
 const SPACES = "review.spaces", CHOICE = "review.choice", ALIVE = "review.alive";
 // A commit was made in the commit dialog, for the panel to look at the checkout again: { at }.
@@ -35,6 +36,7 @@ export function initPanel(view, cx) {
   view.logs = {};
   view.structures = {};
   view.argv = ["claude"];
+  initLocal(view, cx, showing);
   if (checking()) return;
   knownAgents().then((list) => { view.argv = list.find((a) => a.key === "claude")?.run ?? ["claude"]; }, () => {});
   // Checks and reviews move on their own, and commits land in the checkout: looked at only
@@ -224,8 +226,16 @@ export function renderPanel(view, cx) {
   const button = (id, name, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.muted)
     .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(label).on_click(action).child(name === "spinner" ? svg("mods/workspace-chrome/spinner.svg").size(13).spin(900) : icon(name, 13));
   const frame = (...children) => v_flex().id("review-panel").size_full().min_w(0).text_size(12.5).text_color(t.foreground).children(children.filter(Boolean));
+  // The checkout's own changes instead of the pull request: reviewed the same way, the comments going to the session.
+  const tabs = new Set((space?.tabs ?? []).map((c) => c.id)), folder = space && !space.machine ? on?.folder ?? (panes().find((p) => tabs.has(p.tab) && p.cwd)?.cwd || space.folder || null) : null;
+  if (folder && localMode(space.id)) {
+    return renderLocal(view, space, folder, view.detail && on?.key && on.key === view.detailKey ? `origin/${view.detail.base}` : null, (cx) => setLocalMode(space.id, false, cx), cx);
+  }
+  view.local.at = null;
   const head = (right) => h_flex().h(32).flex_none().pl(14).pr(8).gap(4).items_center()
-    .child(div().flex_1().min_w(0).truncate().font_medium().child("Review")).when(Boolean(right), (el) => el.child(right));
+    .child(div().flex_1().min_w(0).truncate().font_medium().child("Review"))
+    .when(Boolean(folder), (el) => el.child(button("review-local", "file-text", "Review the local changes here, and send your comments to Claude", (_e, cx) => setLocalMode(space.id, true, cx))))
+    .when(Boolean(right), (el) => el.child(right));
 
   if (!on) {
     // The lists are the Projects column's: without them no space is matched to a pull.

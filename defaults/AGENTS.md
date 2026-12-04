@@ -318,7 +318,14 @@ otherwise, or when the session isn't found, by a separate read-only run); Send p
 Herdr writes to GitHub, and it needs a token with Pull requests: Read and
 write; a read-only token is refused with a message saying so. The checkout is
 looked at every few seconds while the panel shows, and GitHub is asked
-again when the panel or the space comes back into view. When a pull of
+again when the panel or the space comes back into view. The page button in
+the panel's header turns it, for that space, into a review of the checkout's
+own changes (`review/local.js`): Uncommitted, or Whole branch against the
+pull's base (else `origin/HEAD`), as files that fold open on their diff.
+Clicking a line, a file's pen or Overall comment leaves a comment, kept by
+folder in the mod's storage; Send to Claude hands them all, each with its
+place and line, to the space's session (a new one when there is none) and
+clears them. Nothing of it goes to GitHub. When a pull of
 the person's has two or more unresolved threads, Claude orders them by
 which is most convenient to take first, with a short reason under each
 (Reorder asks again; it is asked anew only when a thread it hasn't placed

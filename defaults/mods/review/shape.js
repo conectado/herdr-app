@@ -392,18 +392,60 @@ export function markLine(raw, spans = []) {
   return { text: text || " ", marks };
 }
 
-// A review thread's diff hunk as rows: [{ kind: "@" | "+" | "-" | " ", text, marks?, quiet? }].
-// With difftastic's `structure` of the same file and commits, a changed line
-// carries the spans that changed, or is `quiet` when only its layout did.
-export function hunkRows(hunk, structure = null) {
+// A diff's lines as rows: [{ kind: "@" | "+" | "-" | " ", text, old?, new?, marks?, quiet? }],
+// `old` and `new` the line's number on each side. With difftastic's
+// `structure` of the same file, a changed line carries the spans that changed
+// (`marks`), or is `quiet` when only its layout did.
+export function diffLines(lines, structure = null) {
   let old = 0, next = 0;
-  return (hunk ?? "").split("\n").map((line) => {
+  return lines.map((line) => {
     const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
     if (match) { old = +match[1]; next = +match[2]; return { kind: "@", text: line }; }
     const kind = line[0] === "+" || line[0] === "-" ? line[0] : " ", raw = line.slice(1);
-    if (kind === " ") { old++; next++; return { kind, text: markLine(raw).text }; }
-    const number = kind === "-" ? old++ : next++, spans = structure && (kind === "-" ? structure.lhs : structure.rhs).get(number - 1);
-    if (!structure) return { kind, text: markLine(raw).text };
-    return spans ? { kind, ...markLine(raw, spans) } : { kind, text: markLine(raw).text, quiet: true };
+    if (kind === " ") return { kind, old: old++, new: next++, text: markLine(raw).text };
+    const number = kind === "-" ? old++ : next++, at = kind === "-" ? { old: number } : { new: number };
+    const spans = structure && (kind === "-" ? structure.lhs : structure.rhs).get(number - 1);
+    if (!structure) return { kind, ...at, text: markLine(raw).text };
+    return spans ? { kind, ...at, ...markLine(raw, spans) } : { kind, ...at, text: markLine(raw).text, quiet: true };
   });
+}
+
+// A review thread's diff hunk as rows, without the line numbers.
+export function hunkRows(hunk, structure = null) {
+  return diffLines((hunk ?? "").split("\n"), structure).map(({ old: _old, new: _new, ...row }) => row);
+}
+
+// ---- reviewing the checkout's own changes (the panel's "local changes")
+
+// The files that differ, from git's NUL-separated answers: `names` is
+// `diff --name-status -z`, `stats` is `diff --numstat -z`, `fresh` is the
+// untracked files. [{ path, status: "A" | "M" | "D", add, del, fresh, binary }], by path.
+export function localFiles(names, stats, fresh) {
+  const files = new Map(), parts = (names ?? "").split("\0").filter(Boolean);
+  for (let i = 0; i + 1 < parts.length; i += 2) files.set(parts[i + 1], { path: parts[i + 1], status: parts[i][0] === "A" ? "A" : parts[i][0] === "D" ? "D" : "M", add: 0, del: 0, fresh: false, binary: false });
+  for (const entry of (stats ?? "").split("\0")) {
+    const [add, del, ...rest] = entry.split("\t"), file = files.get(rest.join("\t"));
+    if (file) Object.assign(file, { add: Number(add) || 0, del: Number(del) || 0, binary: add === "-" });
+  }
+  for (const path of (fresh ?? "").split("\0").filter(Boolean)) files.set(path, { path, status: "A", add: 0, del: 0, fresh: true, binary: false });
+  return [...files.values()].sort((a, b) => a.path.localeCompare(b.path));
+}
+
+// Where a comment sits: { path, side: "old" | "new", line, code } on a line,
+// { path } on a file, {} on the whole change. The row of `rows` it is on, or
+// -1 when the line is gone or reads differently now.
+export function commentRow(rows, comment) {
+  return rows.findIndex((row) => row.kind !== "@" && row[comment.side] === comment.line && (comment.side === "new" ? row.kind !== "-" : row.kind !== "+") && row.text.trim() === (comment.code ?? "").trim());
+}
+
+// What the session is told when the review is sent: every comment with its
+// place and the line it is on. `scope` says what was looked at.
+export function localPrompt(scope, comments) {
+  const what = scope.kind === "branch" ? `this branch's changes against ${scope.base} (\`git diff ${scope.rev}\`, uncommitted ones included)` : "the uncommitted changes in this checkout (`git diff HEAD`, and the new files)";
+  const list = comments.map((c, i) => {
+    const where = !c.path ? "On the change as a whole" : c.line ? `${c.path}:${c.line}${c.side === "old" ? " (a removed line)" : ""}` : `${c.path} (the file)`;
+    return `${i + 1}. ${where}${c.line && c.code?.trim() ? `\n   > ${c.code.trim().slice(0, 300)}` : ""}\n   ${c.body.trim().replace(/\n/g, "\n   ")}`;
+  }).join("\n\n");
+  return `I reviewed ${what}. These are my review comments, as on a pull request:\n\n${list}\n\n`
+    + "Take them one by one: where you agree, make the change; where you don't, or a comment is a question, say so instead of changing anything. Then answer each by its number: what you changed, or why not. Do not commit or push.";
 }
