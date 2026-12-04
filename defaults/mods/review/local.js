@@ -4,7 +4,7 @@
 // session, which answers them. The comments wait in this mod's storage, by
 // folder, until they are sent or removed.
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, TextareaState, Textarea, TextView } from "gpui-base";
+import { v_flex, h_flex, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
 import { agents, exec, hc, run, theme, notify, settings, checking, readTextFile, window } from "herdr";
 import { pieces, commentRow, contextPrompt, diffLines, localFiles, localPrompt, parseContext, snippetOf, structureOf } from "./shape.js";
 import { ask, askSession } from "./ask.js";
@@ -36,11 +36,32 @@ export function setLocalMode(space, on, cx) {
 }
 
 export function initLocal(view, cx, showing) {
-  view.local = { at: null, files: [], diffs: {}, sums: {}, contexts: [], snips: {}, sig: null, loading: false, error: null, draft: null, rev: null, base: null };
+  view.local = { at: null, files: [], diffs: {}, sums: {}, heights: {}, pinned: null, contexts: [], snips: {}, sig: null, loading: false, error: null, draft: null, rev: null, base: null };
   view.localInput = TextareaState.new({ value: "", placeholder: "Your comment", rows: 3 });
+  view.localScroll = ScrollHandle.new();
   if (checking()) return;
   // The checkout changes under the review (the session edits it): looked at every few seconds while it shows.
+  // The file whose diff runs past the top keeps its row there: looked for as the list scrolls.
+  cx.timer.every(150, (cx) => {
+    if (!view.local.at || !showing()) return;
+    const pinned = pinnedOf(view);
+    if (pinned !== view.local.pinned) { view.local.pinned = pinned; cx.notify(); }
+  });
   cx.timer.every(5000, (cx) => { if (view.local.at && showing() && window()?.active !== false) refresh(view, cx); });
+}
+
+// The file under the top edge of the list: the one whose row has scrolled away
+// while its diff is still showing. From the heights the blocks report (the
+// comments on the whole change first, under "", then each file's).
+function pinnedOf(view) {
+  const local = view.local, y = view.localScroll.offset().y;
+  let top = (local.heights[""] ?? 0) + 1;
+  for (const file of local.files) {
+    const height = local.heights[file.path] ?? 28;
+    if (y > top + 2 && y < top + height - 30) return file.path;
+    top += height + 1;
+  }
+  return null;
 }
 
 // The files that differ and from what: asked of git, and the open diffs read
@@ -203,7 +224,7 @@ export function renderLocal(view, space, folder, base, back, cx) {
   const t = theme(), local = view.local, state = kept(folder), comments = state.comments, mono = settings().font_family ?? "JetBrains Mono";
   const key = JSON.stringify([folder, state.scope, base]);
   if (local.at?.key !== key) {
-    Object.assign(local, { at: { key, folder, scope: state.scope, base }, files: [], diffs: {}, sums: {}, contexts: [], snips: {}, sig: null, error: null, draft: null, rev: null, loading: false });
+    Object.assign(local, { at: { key, folder, scope: state.scope, base }, files: [], diffs: {}, sums: {}, heights: {}, pinned: null, contexts: [], snips: {}, sig: null, error: null, draft: null, rev: null, loading: false });
     if (!checking()) refresh(view, cx);
   }
   const at = local.at, open = read("open"), ticks = state.seen?.[state.scope] ?? {};
@@ -297,8 +318,10 @@ export function renderLocal(view, space, folder, base, back, cx) {
       .child(h_flex().flex_1().min_w(0).overflow_hidden().text_color(row.quiet ? t.dim : plain && !row.tokens ? tone : t.muted).children(parts));
   };
 
-  const fileView = (file, fi) => {
-    const id = `local-f-${file.path}`, done = seen(file), isOpen = Boolean(open[`${folder}\n${file.path}`]), diff = local.diffs[file.path], mine = things.filter((c) => c.path === file.path), count = mine.filter((c) => !c.context).length;
+  // `pinned`: only the file's row, for the top of the list while its diff scrolls under it.
+  const zoom = settings().zoom || 1;
+  const fileView = (file, fi, pinned = false) => {
+    const id = `local-${pinned ? "p" : "f"}-${file.path}`, done = seen(file), isOpen = Boolean(open[`${folder}\n${file.path}`]), diff = local.diffs[file.path], mine = things.filter((c) => c.path === file.path), count = mine.filter((c) => !c.context).length;
     const parts = file.path.split("/"), name = parts.pop();
     // Comments by the row they are on; the ones whose line is gone or reads differently stay on top.
     const placed = new Map(), adrift = [];
@@ -312,9 +335,8 @@ export function renderLocal(view, space, folder, base, back, cx) {
       cx.notify();
     };
     // A fold left open from before has no diff yet: read once it shows (nothing is notified before the read).
-    if (isOpen && !diff && local.rev && !checking()) readDiff(view, at, file, cx);
-    return v_flex().flex_none()
-      .child(h_flex().id(id).min_h(28).px(8).gap(6).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).on_click(toggle)
+    if (isOpen && !diff && local.rev && !checking() && !pinned) readDiff(view, at, file, cx);
+    const head = h_flex().id(id).min_h(28).px(8).gap(6).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).on_click(toggle)
         .child(icon(isOpen ? "chevron-down" : "chevron-right", 11).text_color(t.dim))
         .child(div().w(10).flex_none().text_size(11).text_color(file.status === "A" ? t.ansi2 : file.status === "D" ? t.ansi1 : t.blocked).child(file.status))
         .child(h_flex().flex_1().min_w(0).tooltip(file.path).child(div().min_w(0).truncate().text_color(t.dim).child(parts.length ? `${parts.join("/")}/` : "")).child(div().flex_none().max_w(220).truncate().when(done, (el) => el.text_color(t.dim)).child(name)))
@@ -326,7 +348,10 @@ export function renderLocal(view, space, folder, base, back, cx) {
         .child(div().id(`${id}-seen`).size(16).flex_none().flex().items_center().justify_center().rounded(4).border_1().border_color(done ? t.ansi2 : t.dim)
           .when(done, (el) => el.bg(t.ansi2).text_color(t.background)).hover((s) => s.border_color(t.foreground))
           .tooltip(done ? "Seen. It unticks itself if the file changes" : ticks[file.path] !== undefined ? "Changed since you ticked it: tick again once looked at" : "Tick as seen")
-          .on_click((_e, cx) => { cx.stop_propagation(); tick(file, cx); }).when(done, (el) => el.child(icon("check", 11)))))
+          .on_click((_e, cx) => { cx.stop_propagation(); tick(file, cx); }).when(done, (el) => el.child(icon("check", 11))));
+    if (pinned) return head;
+    return v_flex().id(`local-file-${fi}`).flex_none().on_size_change(({ height }) => { local.heights[file.path] = height / zoom; })
+      .child(head)
       .children(mine.filter((c) => !c.line).map(shown))
       .when(same(local.draft, { path: file.path }), (el) => el.child(editor()))
       .when(isOpen, (el) => el.child(v_flex().mx(6).mb(6).py(3).rounded(6).bg(t.background).border_1().border_color(t.border).overflow_hidden()
@@ -340,27 +365,31 @@ export function renderLocal(view, space, folder, base, back, cx) {
   };
 
   const whole = things.filter((c) => !c.path), add_ = local.files.reduce((n, f) => n + f.add, 0), del = local.files.reduce((n, f) => n + f.del, 0);
-  return v_flex().id("review-panel").size_full().min_w(0).text_size(12.5).text_color(t.foreground)
+  const stuck = local.files.find((f) => f.path === local.pinned && open[`${folder}\n${f.path}`]) ?? null;
+  return v_flex().id("review-panel").relative().size_full().min_w(0).text_size(12.5).text_color(t.foreground)
     .child(h_flex().h(32).flex_none().pl(14).pr(8).gap(4).items_center()
       .child(div().flex_1().min_w(0).truncate().font_medium().child("Review · local changes"))
       .child(button("local-refresh", local.loading ? "spinner" : "clock", "Look at the checkout again", (_e, cx) => { local.sig = null; refresh(view, cx); cx.notify(); }))
       .child(button("local-back", "git-compare", "Back to the pull request", (_e, cx) => { local.at = null; back(cx); })))
-    .child(h_flex().flex_none().px(12).pb(6).gap(4).items_center()
+    .child(h_flex().h(26).flex_none().px(12).pb(6).gap(4).items_center()
       .child(pick("local-uncommitted", "Uncommitted", "What is not committed yet", "uncommitted"))
       .child(pick("local-branch", "Whole branch", `Everything on this branch against ${local.base ?? base ?? "its base"}, uncommitted changes included`, "branch"))
       .child(div().flex_1())
       .child(div().text_size(11).text_color(t.dim).child(`${local.files.filter(seen).length}/${local.files.length} seen`))
       .child(div().text_size(11).text_color(t.ansi2).child(`+${add_}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`)))
-    .child(h_flex().flex_none().px(12).pb(8).gap(6).items_center()
+    .child(h_flex().h(30).flex_none().px(12).pb(8).gap(6).items_center()
       .child(small("local-send", local.sending ? "Sending…" : `Send ${comments.length || ""} to Claude`.replace("  ", " "), comments.length ? "Hand these comments to the space's session, which answers each. Nothing goes to GitHub" : "Click a line, a file's pen or Overall to leave a comment first", comments.length > 0, (cx) => send(view, space, at, cx)))
       .child(small("local-overall", "Overall comment", "A comment on the change as a whole", false, (cx) => begin({}, cx)))
       .child(div().flex_1())
       .when(comments.length > 0, (el) => el.child(small("local-clear", "Discard all", "Remove every comment of this review", false, (cx) => { keep(folder, { comments: [] }); cx.notify(); }))))
-    .child(v_flex().id("local-body").flex_1().min_h(0).px(6).pb(10).gap(1).overflow_y_scrollbar()
-      .children(whole.map(shown))
-      .when(same(local.draft, {}), (el) => el.child(editor()))
+    .child(v_flex().id("local-body").flex_1().min_h(0).px(6).pb(10).gap(1).overflow_y_scrollbar().track_scroll(view.localScroll)
+      .child(v_flex().id("local-top").flex_none().on_size_change(({ height }) => { local.heights[""] = height / zoom; })
+        .children(whole.map(shown))
+        .when(same(local.draft, {}), (el) => el.child(editor())))
       .when(Boolean(local.error), (el) => el.child(div().px(8).py(4).text_size(12).text_color(t.blocked).child(local.error)))
       .when(!local.error && !local.files.length, (el) => el.child(div().px(8).py(4).text_size(12).text_color(t.dim)
         .child(local.sig === null ? "Looking at the checkout…" : state.scope === "branch" ? "This branch has no changes against its base." : "Nothing is uncommitted here.")))
-      .children(local.files.map(fileView)));
+      .children(local.files.map((file, fi) => fileView(file, fi))))
+    // Drawn last, over the list: under the three rows above (32, 26 and 30 high).
+    .when(Boolean(stuck), (el) => el.child(div().absolute().top(88).left(6).right(14).rounded(6).bg(t.background).border_1().border_color(t.border).child(fileView(stuck, local.files.indexOf(stuck), true))));
 }

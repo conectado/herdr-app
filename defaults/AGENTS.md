@@ -324,6 +324,7 @@ again when the panel or the space comes back into view. The page button in
 the panel's header turns it, for that space, into a review of the checkout's
 own changes (`review/local.js`): Uncommitted, or Whole branch against the
 pull's base (else `origin/HEAD`), as files that fold open on their diff.
+While a file's diff scrolls past, its row stays at the top of the list.
 A file's box ticks it as seen (and folds it); the tick clears itself when
 the file's diff changes. Clicking a line, a file's pen or Overall comment leaves a comment, kept by
 folder in the mod's storage; Contextify, in the comment box, asks Claude about that place instead
