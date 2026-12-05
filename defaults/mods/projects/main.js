@@ -4,10 +4,12 @@
 // when its space closes.
 //
 // Props: none for the panel; { menu } for a context menu popup;
-// { create: { project, argv } } for the new-space dialog.
+// { create: { project, argv } } for the new-space dialog; { clone: { argv } }
+// for the dialog that clones a repository into the root.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spaces, panes, terminals, machines, exec, hc, home, appHome, readTextFile, theme, run, props, shared, setShared, pickFolder, knownAgents, openOverlay, closeOverlay, notify, window, checking, layout } from "herdr";
+import { cloneTarget } from "./clone.js";
 
 // The root folder is the person's choice, kept with the other mod state.
 const ROOT = "projects.root";
@@ -17,6 +19,8 @@ const ADD = "projects.cloud.add";
 const PULL = "projects.pull.open";
 // A folder whose last session to pick up, from the menu: { folder, space, at }.
 const RESUME = "projects.resume";
+// Set when a repository was cloned into the root, so the panel lists it at once.
+const CLONED = "projects.cloned";
 // The review mod's: the pull a folder is on, and the pull each open space is on.
 const CHOICE = "review.choice", PULLS = "review.spaces";
 const repoOf = (url) => { const m = /github\.com[:/]+([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(url ?? ""); return m ? `${m[1]}/${m[2]}`.toLowerCase() : null; };
@@ -244,6 +248,10 @@ function create(project, argv) {
   openOverlay({ mod: "projects", kind: "dialog", width: 440, height: 230, props: { create: { project, argv } } });
 }
 
+function clone(argv) {
+  openOverlay({ mod: "projects", kind: "dialog", width: 440, height: 230, props: { clone: { argv } } });
+}
+
 export default class Projects extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -265,6 +273,15 @@ export default class Projects extends View {
         cx.notify();
       });
       cx.spawn(async (cx) => { await this.loadCloud(folder, p.sessions.argv, cx); cx.notify(); });
+      return;
+    }
+    if (p.clone) {
+      this.text = "";
+      this.input = InputState.new({ value: "", placeholder: "git URL, or owner/repo on GitHub" });
+      this.input.on("change", (_e, cx) => { this.text = this.input.value(); this.error = ""; cx.notify(); });
+      this.input.on("submit", (_e, cx) => this.cloneRepo(cx));
+      this.input.focus();
+      cx.timer.after(100, () => this.input.focus());
       return;
     }
     if (p.create) {
@@ -302,6 +319,7 @@ export default class Projects extends View {
     this.added = shared(ADD)?.at; // one picked before this start is not picked again
     this.pulled = shared(PULL)?.at;
     this.resumed = shared(RESUME)?.at;
+    this.cloned = shared(CLONED);
     if (checking()) return;
     this.scan(cx);
     // New checkouts show up without asking; only while someone can see them.
@@ -414,6 +432,33 @@ export default class Projects extends View {
           if (!r.ok) throw new Error(r.err || "git worktree add failed.");
         }
         run("space.new", { folder, argv });
+        closeOverlay(props().overlay);
+      } catch (e) {
+        this.error = String(e?.message ?? e);
+      }
+      this.busy = false;
+      cx.notify();
+    });
+  }
+
+  // Clones into the root and opens the checkout as a space with a session.
+  cloneRepo(cx) {
+    if (this.busy) return;
+    const target = cloneTarget(this.text), root = shared(ROOT);
+    if (!target) { this.error = "Type a git URL, or owner/repo for one on GitHub."; return cx.notify(); }
+    if (typeof root !== "string" || !root) { this.error = "Choose the projects folder in the Projects column first."; return cx.notify(); }
+    this.busy = true;
+    this.error = "";
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const folder = `${root}/${target.name}`;
+        if ((await exec("test", ["-e", folder])).code === 0) throw new Error(`${tilde(folder)} already exists.`);
+        // Nobody can answer a prompt here: a clone that needs one fails instead of waiting.
+        const r = await exec("env", ["GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -o BatchMode=yes", "git", "clone", "--", target.url, folder], { timeout: 600_000 });
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout || "git clone failed.").trim().split("\n").slice(-3).join(" "));
+        setShared(CLONED, Date.now());
+        run("space.new", { folder, argv: props().clone.argv });
         closeOverlay(props().overlay);
       } catch (e) {
         this.error = String(e?.message ?? e);
@@ -547,7 +592,8 @@ export default class Projects extends View {
   }
 
   dialog() {
-    const t = theme(), project = props().create.project ?? this.project ?? { name: "…", repos: [] }, overlay = props().overlay;
+    const t = theme(), cloning = Boolean(props().clone), project = props().create?.project ?? this.project ?? { name: "…", repos: [] }, overlay = props().overlay;
+    const target = cloning ? cloneTarget(this.text) : null, root = shared(ROOT);
     const button = (id, text, primary, action) => h_flex().id(id).h(32).px(14).items_center().rounded(8)
       .border_1().border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
       .text_color(primary ? t.solid_foreground : t.foreground).text_size(12.5).font_medium().cursor_pointer()
@@ -556,14 +602,16 @@ export default class Projects extends View {
     return v_flex().id("project-create").track_focus(this.handle)
       .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(overlay); cx.stop_propagation(); } })
       .size_full().p(18).gap(10).bg(t.popover).text_color(t.foreground)
-      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child(`New space in ${project.name}`))
+      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child(cloning ? "Clone a repository" : `New space in ${project.name}`))
         .child(div().text_size(11).text_color(t.dim).child("Esc")))
-      .child(div().text_size(11.5).text_color(t.dim).child(`Makes ${what} on this branch and starts a session there.`))
+      .child(div().text_size(11.5).text_color(t.dim).child(cloning
+        ? `Clones it into ${tilde(`${typeof root === "string" ? root : ""}/${target?.name ?? "<name>"}`)} and starts a session there.`
+        : `Makes ${what} on this branch and starts a session there.`))
       .child(Input.new(this.input).h(36).px(10).rounded(9).border_1().border_color(t.accent).bg(t.background).text_size(12.8).text_color(t.foreground))
-      .child(div().flex_1().min_h(0).text_size(11.5).text_color(this.error ? t.blocked : t.dim).child(this.error || (this.busy ? "Creating…" : "")))
+      .child(div().flex_1().min_h(0).text_size(11.5).text_color(this.error ? t.blocked : t.dim).child(this.error || (this.busy ? (cloning ? "Cloning…" : "Creating…") : "")))
       .child(h_flex().gap(8).justify_end()
         .child(button("pc-cancel", "Cancel", false, () => closeOverlay(overlay)))
-        .child(button("pc-create", "Create", true, (_e, cx) => this.createSpace(cx))));
+        .child(cloning ? button("pc-clone", "Clone", true, (_e, cx) => this.cloneRepo(cx)) : button("pc-create", "Create", true, (_e, cx) => this.createSpace(cx))));
   }
 
   menu() {
@@ -692,11 +740,12 @@ export default class Projects extends View {
   render(cx) {
     const p = props() ?? {};
     if (p.menu) return this.menu();
-    if (p.create) return this.dialog();
+    if (p.create || p.clone) return this.dialog();
     if (p.sessions) return this.sessionList();
     const t = theme(), root = shared(ROOT);
     this.hidden = (function find(n) { return !n ? null : n.id === BLOCK ? n : (n.children ?? []).map(find).find(Boolean) ?? null; })(layout())?.hidden === true;
-    if (root !== this.root && !checking()) this.scan(cx);
+    const cloned = shared(CLONED);
+    if ((root !== this.root || cloned !== this.cloned) && !checking()) { this.cloned = cloned; this.scan(cx); }
     const all = panes();
     const groups = this.projects.map((project) => ({ project, list: checkoutsOf(project, this.wt, all) }));
     if (!checking()) this.track(groups, cx);
@@ -716,6 +765,7 @@ export default class Projects extends View {
       .child(v_flex().flex_1().min_w(0)
         .child(div().text_size(12.5).font_medium().text_color(t.foreground).child("Projects"))
         .when(Boolean(root), (el) => el.child(div().text_size(11).text_color(t.dim).truncate().child(tilde(root ?? "")))))
+      .when(Boolean(root), (el) => el.child(button("projects-clone", "folder-plus", "Clone a repository into a new space", () => clone(this.argv))))
       .when(Boolean(root), (el) => el.child(button("projects-root", "folder", "Change folder", (_e, cx) => this.choose(cx))))
       .child(button("projects-hide", "x", "Hide projects", () => run("layout.hide", { id: BLOCK })));
     const note = (text) => div().px(14).py(8).text_size(12).text_color(t.dim).child(text);

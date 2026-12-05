@@ -212,7 +212,10 @@ folders under one root folder, chosen there once and kept in shared
 `"projects.root"`. A plain folder holding repos is one project of several
 repos. A repo's worktrees, wherever they sit, are listed under its project
 rather than as projects of their own: click one nobody is in to open a
-space there. Projects with open spaces come first, under Working on, each with
+space there. The folder-plus button in its header clones a repository into the
+root (a git URL, or `owner/repo` for `git@github.com:owner/repo.git`) and opens
+the checkout as a space with a Claude session; the clone runs without a
+terminal, so one that would ask for a password or passphrase fails instead. Projects with open spaces come first, under Working on, each with
 its spaces beneath it: click one to go there. Clicking a project goes to
 the space in its own checkout, or opens a new space there. A space opened
 by a click resumes the folder's last Claude Code session
