@@ -2,7 +2,9 @@
 // branch, and the changes to Asana that wait for the person's approval.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { exec, home, appHome, run, theme, props, spaces, shared, setShared, readTextFile, knownAgents, openOverlay, closeOverlay, notify, checking } from "herdr";
+import { exec, home, appHome, run, theme, props, spaces, shared, setShared, readTextFile, openOverlay, closeOverlay, notify, checking } from "herdr";
+import { CLAUDE } from "./agent.js";
+import { agentChoice, agentChips, startAgent } from "./agent-ui.js";
 import { branchFor, changeText, startChoice, statusChoices, taskPrompt, toneOf } from "./shape.js";
 
 // Tasks tied to a branch: [{ task, board, project, branch }].
@@ -67,7 +69,7 @@ function menuItems() {
   const choices = statusChoices(board);
   return [
     on ? { label: "Go to its space", icon: "layers", action: () => run("space.select", { id: on }) }
-      : { label: "Start…", icon: "git-branch", action: () => openOverlay({ mod: "asana", kind: "dialog", width: 480, height: 380, props: { start: { task, board } } }) },
+      : { label: "Start…", icon: "git-branch", action: () => openOverlay({ mod: "asana", kind: "dialog", width: 480, height: 420, props: { start: { task, board } } }) },
     ...(here ? [linked ? { label: `Unlink from ${here.branch}`, icon: "minus", action: () => setShared(LINKS, (shared(LINKS) ?? []).filter((l) => !(l.task === task.gid && l.project === here.project && l.branch === here.branch))) }
       : { label: `Link to ${here.branch}`, icon: "plus", action: () => link(task, board, here.project, here.branch) }] : []),
     { label: "Link to a branch…", icon: "git-branch", action: () => openOverlay({ mod: "asana", kind: "dialog", width: 480, height: 400, props: { pick: { task, board } } }) },
@@ -171,6 +173,8 @@ export function initStart(view, cx) {
   const { task, board } = props().start;
   view.repo = board.repos[0] ?? null;
   view.branch = branchFor(task.name);
+  view.agents = { list: [], chosen: CLAUDE };
+  if (!checking()) cx.spawn(async (cx) => { view.agents = await agentChoice(); cx.notify(); });
   view.input = InputState.new({ value: view.branch, placeholder: "branch name" });
   view.input.on("change", (_e, cx) => { view.branch = view.input.value().trim(); view.problem = ""; cx.notify(); });
   view.input.on("submit", (_e, cx) => start(view, cx));
@@ -178,7 +182,7 @@ export function initStart(view, cx) {
   cx.timer.after(100, () => view.input.focus());
 }
 
-// The worktree is made and Claude Code started on the task in it; the task is
+// The worktree is made and the picked agent started on the task in it; the task is
 // tied to the branch, and its move to "in progress" joins the waiting changes.
 function start(view, cx) {
   const { task, board } = props().start, root = shared(ROOT), branch = view.branch;
@@ -191,11 +195,13 @@ function start(view, cx) {
   cx.notify();
   cx.spawn(async (cx) => {
     try {
-      const [folder, agents] = await Promise.all([makeWorktree(root, view.repo, branch), knownAgents().catch(() => [])]);
-      run("space.new", { folder, argv: agents.find((a) => a.key === "claude")?.run ?? ["claude"], task: taskPrompt(task, board) });
+      const folder = await makeWorktree(root, view.repo, branch);
       link(task, board, view.repo, branch);
       const begun = startChoice(statusChoices(board));
       if (begun) queue(task, board, begun);
+      view.made = true;
+      cx.notify();
+      await startAgent(cx, view.agents.chosen, { folder, task: taskPrompt(task, board) });
       closeOverlay(props().overlay);
     } catch (e) {
       view.problem = String(e?.message ?? e);
@@ -228,7 +234,8 @@ export function renderStart(view) {
     .child(div().pt(4).text_size(11).text_color(t.dim).child("Branch (a new worktree is made for it)"))
     .child(Input.new(view.input).h(36).flex_none().px(10).rounded(9).border_1().border_color(t.accent).bg(t.background).text_size(12.8).text_color(t.foreground))
     .child(div().flex_none().text_size(11.5).text_color(view.problem ? t.blocked : t.dim)
-      .child(view.problem || (view.busy ? "Making the worktree…" : `Claude Code starts there on the task.${begun ? ` Its move to “${begun.name}” will wait for your approval in Tasks.` : ""}`)))
+      .child(view.problem || (view.busy ? (view.made ? `Waiting for ${view.agents.chosen.name} to come up…` : "Making the worktree…") : `${view.agents.chosen.name} starts there on the task.${begun ? ` Its move to “${begun.name}” will wait for your approval in Tasks.` : ""}`)))
+    .when(view.agents.list.length > 1, (el) => el.child(agentChips(t, "start-agent", view.agents.list, view.agents.chosen, (agent, _e, cx) => { view.agents.chosen = agent; cx.notify(); })))
     .child(div().flex_1())
     .child(h_flex().gap(8).justify_end()
       .child(button("start-cancel", "Cancel", false, () => closeOverlay(overlay)))

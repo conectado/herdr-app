@@ -4,12 +4,14 @@
 // when its space closes.
 //
 // Props: none for the panel; { menu } for a context menu popup;
-// { create: { project, argv } } for the new-space dialog; { clone: { argv } }
-// for the dialog that clones a repository into the root.
+// { create: { project } } for the new-space dialog; { clone: {} } for the
+// dialog that clones a repository into the root.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spaces, panes, terminals, machines, exec, hc, home, appHome, readTextFile, theme, run, props, shared, setShared, pickFolder, knownAgents, openOverlay, closeOverlay, notify, window, checking, layout } from "herdr";
 import { cloneTarget } from "./clone.js";
+import { CLAUDE } from "./agent.js";
+import { agentChoice, agentChips, setAgent } from "./agent-ui.js";
 
 // The root folder is the person's choice, kept with the other mod state.
 const ROOT = "projects.root";
@@ -21,6 +23,8 @@ const PULL = "projects.pull.open";
 const RESUME = "projects.resume";
 // Set when a repository was cloned into the root, so the panel lists it at once.
 const CLONED = "projects.cloned";
+// Set when the agent to start was picked in the column's menu.
+const AGENT = "projects.agent";
 // The review mod's: the pull a folder is on, and the pull each open space is on.
 const CHOICE = "review.choice", PULLS = "review.spaces";
 const repoOf = (url) => { const m = /github\.com[:/]+([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(url ?? ""); return m ? `${m[1]}/${m[2]}`.toLowerCase() : null; };
@@ -97,14 +101,14 @@ function open(folder, space, argv) {
   else run("space.new", args);
 }
 
-function menuItems({ project, space, argv }) {
+function menuItems({ project, space, argv, agent }) {
   const folder = space?.folder ?? project.path, id = space?.id;
   return [
-    { label: "New session", icon: "plus", action: () => open(folder, id, argv) },
+    { label: agent && agent.key !== CLAUDE.key ? `New ${agent.name} session` : "New session", icon: "plus", action: () => open(folder, id, agent?.run ?? argv) },
     { label: "Resume last session", icon: "clock", action: () => setShared(RESUME, { folder, space: id ?? null, at: Date.now() }) },
     { label: "Sessions…", icon: "layers", action: () => openOverlay({ mod: "projects", kind: "dialog", width: 560, height: 440, props: { sessions: { project, space, argv } } }) },
     { label: "Open terminal", icon: "terminal", action: () => open(folder, id) },
-    ...(project.repos.length ? [{ label: "New space", icon: "git-branch", separated: true, action: () => create(project, argv) }] : []),
+    ...(project.repos.length ? [{ label: "New space", icon: "git-branch", separated: true, action: () => create(project) }] : []),
     ...(id ? [{ label: space.managed ? "Close and remove worktree" : "Close space", icon: "x", separated: !project.repos.length, action: () => run("space.close", { id, confirmed: true }) }] : []),
   ];
 }
@@ -244,23 +248,26 @@ async function listProjects(root) {
   return projects;
 }
 
-function create(project, argv) {
-  openOverlay({ mod: "projects", kind: "dialog", width: 440, height: 230, props: { create: { project, argv } } });
+function create(project) {
+  openOverlay({ mod: "projects", kind: "dialog", width: 440, height: 264, props: { create: { project } } });
 }
 
-function clone(argv) {
-  openOverlay({ mod: "projects", kind: "dialog", width: 440, height: 230, props: { clone: { argv } } });
+function clone() {
+  openOverlay({ mod: "projects", kind: "dialog", width: 440, height: 264, props: { clone: {} } });
 }
 
 export default class Projects extends View {
   init(_props, cx) {
     const p = props() ?? {};
     this.handle = cx.focus_handle();
+    this.agents = { list: [], chosen: CLAUDE };
     if (p.menu) {
       this.at = 0;
       this.handle.focus();
+      if (p.menu.agents && !checking()) cx.spawn(async (cx) => { this.agents = await agentChoice(); this.at = Math.max(0, this.agents.list.findIndex((a) => a.key === this.agents.chosen.key)); cx.notify(); });
       return;
     }
+    if ((p.create || p.clone) && !checking()) cx.spawn(async (cx) => { this.agents = await agentChoice(); cx.notify(); });
     if (p.sessions) {
       this.at = 0;
       this.handle.focus();
@@ -292,9 +299,8 @@ export default class Projects extends View {
           try {
             const root = shared(ROOT), folder = p.create.folder;
             if (typeof root !== "string" || !root) throw new Error("Choose the projects folder in the Projects column first.");
-            const [projects, wt, agents] = await Promise.all([listProjects(root), worktreeRoot(), knownAgents().catch(() => [])]);
+            const [projects, wt] = await Promise.all([listProjects(root), worktreeRoot()]);
             this.project = projects.find((q) => inside(folder, q.path) || q.trees.some((tree) => inside(folder, tree)) || inside(folder, `${wt}/${q.name}`)) ?? null;
-            this.agent = agents.find((a) => a.key === "claude")?.run ?? ["claude"];
             if (!this.project) this.error = `${tilde(folder)} is not in a project under ${tilde(root)}.`;
             else if (!this.project.repos.length) this.error = `${this.project.name} has no git repository to make a worktree of.`;
           } catch (e) {
@@ -320,6 +326,7 @@ export default class Projects extends View {
     this.pulled = shared(PULL)?.at;
     this.resumed = shared(RESUME)?.at;
     this.cloned = shared(CLONED);
+    this.picked = shared(AGENT);
     if (checking()) return;
     this.scan(cx);
     // New checkouts show up without asking; only while someone can see them.
@@ -339,6 +346,7 @@ export default class Projects extends View {
     cx.spawn(async (cx) => {
       // programs.json may start Claude Code another way.
       knownAgents().then((agents) => { this.argv = agents.find((a) => a.key === "claude")?.run ?? ["claude"]; }, () => {});
+      agentChoice().then((choice) => { this.agents = choice; cx.notify(); }, () => {});
       let projects = [], error = null;
       try {
         this.wt = await worktreeRoot();
@@ -359,10 +367,13 @@ export default class Projects extends View {
     });
   }
 
-  // A click picks up where the folder left off: its last session, or a first one.
-  start(folder, cx, space = null) {
+  // A click picks up where the folder left off: its last session, or a first
+  // one. Only Claude Code's sessions are known; another agent starts anew.
+  start(folder, cx, space = null, resume = false) {
     cx.spawn(async () => {
       let last = null;
+      try { this.agents = await agentChoice(); } catch {}
+      if (this.agents.chosen.key !== CLAUDE.key && !resume) return open(folder, space, this.agents.chosen.run);
       try { last = await lastSession(folder, this.argv); } catch {}
       open(folder, space, last ?? this.argv);
     });
@@ -416,7 +427,7 @@ export default class Projects extends View {
 
   createSpace(cx) {
     if (this.busy) return;
-    const project = props().create.project ?? this.project, argv = props().create.argv ?? this.agent, branch = this.text.trim(), name = slug(branch);
+    const project = props().create.project ?? this.project, argv = this.agents.chosen.run, branch = this.text.trim(), name = slug(branch);
     if (!project?.repos.length) return;
     if (!name) { this.error = "Type a branch name."; return cx.notify(); }
     this.busy = true;
@@ -458,7 +469,7 @@ export default class Projects extends View {
         const r = await exec("env", ["GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -o BatchMode=yes", "git", "clone", "--", target.url, folder], { timeout: 600_000 });
         if (r.code !== 0) throw new Error((r.stderr || r.stdout || "git clone failed.").trim().split("\n").slice(-3).join(" "));
         setShared(CLONED, Date.now());
-        run("space.new", { folder, argv: props().clone.argv });
+        run("space.new", { folder, argv: this.agents.chosen.run });
         closeOverlay(props().overlay);
       } catch (e) {
         this.error = String(e?.message ?? e);
@@ -608,6 +619,7 @@ export default class Projects extends View {
         ? `Clones it into ${tilde(`${typeof root === "string" ? root : ""}/${target?.name ?? "<name>"}`)} and starts a session there.`
         : `Makes ${what} on this branch and starts a session there.`))
       .child(Input.new(this.input).h(36).px(10).rounded(9).border_1().border_color(t.accent).bg(t.background).text_size(12.8).text_color(t.foreground))
+      .when(this.agents.list.length > 1, (el) => el.child(agentChips(t, "pc-agent", this.agents.list, this.agents.chosen, (agent, _e, cx) => { this.agents.chosen = agent; cx.notify(); })))
       .child(div().flex_1().min_h(0).text_size(11.5).text_color(this.error ? t.blocked : t.dim).child(this.error || (this.busy ? (cloning ? "Cloning…" : "Creating…") : "")))
       .child(h_flex().gap(8).justify_end()
         .child(button("pc-cancel", "Cancel", false, () => closeOverlay(overlay)))
@@ -616,18 +628,22 @@ export default class Projects extends View {
 
   menu() {
     const t = theme(), { menu, overlay } = props();
-    const list = menu.cloud ? [{ label: "Add to space", icon: "plus", action: () => setShared(ADD, { title: menu.cloud.title, at: Date.now() }) }] : menuItems(menu);
-    const pick = (i) => { closeOverlay(overlay); list[i].action(); };
+    const list = menu.agents ? this.agents.list.map((agent) => ({ label: agent.name, icon: agent.key === this.agents.chosen.key ? "check" : "square", agent }))
+      : menu.cloud ? [{ label: "Add to space", icon: "plus", action: () => setShared(ADD, { title: menu.cloud.title, at: Date.now() }) }] : menuItems(menu);
+    // The pick is written before the popup goes: nothing runs for a closed one.
+    const choose = (agent) => setAgent(agent.key).then(() => setShared(AGENT, Date.now()), (e) => notify({ title: "Couldn't change the agent", body: String(e?.message ?? e), level: "warning" })).then(() => closeOverlay(overlay));
+    const pick = (i) => { if (!list[i]) return; if (list[i].agent) return void choose(list[i].agent); closeOverlay(overlay); list[i].action(); };
     return v_flex().id("project-menu").track_focus(this.handle).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .on_key_down((e, cx) => {
-        if (e.key === "down") this.at = (this.at + 1) % list.length;
+        if (e.key === "escape") closeOverlay(overlay);
+        else if (!list.length) return;
+        else if (e.key === "down") this.at = (this.at + 1) % list.length;
         else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
         else if (e.key === "enter") pick(this.at);
-        else if (e.key === "escape") closeOverlay(overlay);
         else return;
         cx.notify();
       })
-      .child(div().px(8).py(5).text_size(11).text_color(t.dim).truncate().child(menu.cloud ? menu.cloud.title : menu.space?.name ? `${menu.project.name} / ${menu.space.name}` : menu.project.name))
+      .child(div().px(8).py(5).text_size(11).text_color(t.dim).truncate().child(menu.agents ? "Start sessions with" : menu.cloud ? menu.cloud.title : menu.space?.name ? `${menu.project.name} / ${menu.space.name}` : menu.project.name))
       .children(list.map((it, i) => v_flex()
         .when(Boolean(it.separated), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
         .child(h_flex().id(`mi-${i}`).h(31).px(8).gap(9).rounded(7).items_center().text_color(t.foreground)
@@ -687,7 +703,7 @@ export default class Projects extends View {
 
   openMenu(project, entry) {
     const space = entry && { id: entry.space?.id, name: entry.name, folder: entry.folder, managed: entry.managed };
-    openOverlay({ mod: "projects", kind: "popup", width: 230, props: { menu: { project, space, argv: this.argv } } });
+    openOverlay({ mod: "projects", kind: "popup", width: 230, props: { menu: { project, space, argv: this.argv, agent: this.agents.chosen } } });
   }
 
   // A project with its spaces and its worktrees under it.
@@ -711,7 +727,7 @@ export default class Projects extends View {
       .when(Boolean(status) && live.every((entry) => !entry.space.active), (el) => el.child(div().size(6).rounded(3).flex_none().bg(t[status])))
       .when(project.repos.length > 0, (el) => el.child(div().id(`project-new-${project.path}`).size(22).flex_none().flex().items_center().justify_center().rounded(5)
         .text_color(t.dim).hover((s) => s.bg(t.raised).text_color(t.foreground)).tooltip("New space (a worktree)")
-        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); create(project, this.argv); }).child(icon("plus", 13))));
+        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); create(project); }).child(icon("plus", 13))));
     return [head, ...list.map((entry) => {
       const { space } = entry;
       // A worktree nobody is in: a click starts working there.
@@ -745,7 +761,8 @@ export default class Projects extends View {
     const t = theme(), root = shared(ROOT);
     this.hidden = (function find(n) { return !n ? null : n.id === BLOCK ? n : (n.children ?? []).map(find).find(Boolean) ?? null; })(layout())?.hidden === true;
     const cloned = shared(CLONED);
-    if ((root !== this.root || cloned !== this.cloned) && !checking()) { this.cloned = cloned; this.scan(cx); }
+    const picked = shared(AGENT);
+    if ((root !== this.root || cloned !== this.cloned || picked !== this.picked) && !checking()) { this.cloned = cloned; this.picked = picked; this.scan(cx); }
     const all = panes();
     const groups = this.projects.map((project) => ({ project, list: checkoutsOf(project, this.wt, all) }));
     if (!checking()) this.track(groups, cx);
@@ -753,7 +770,7 @@ export default class Projects extends View {
     const cloud = this.cloud;
     if (!checking() && root && !this.hidden && (cloud.at === undefined || window()?.active !== false) && Date.now() - (cloud.at ?? 0) > 600000) { cloud.at = Date.now(); this.refreshCloud(cx); }
     const wanted = shared(ADD), pull = shared(PULL), again = shared(RESUME);
-    if (!checking() && again?.at && again.at !== this.resumed) { this.resumed = again.at; this.start(again.folder, cx, again.space); }
+    if (!checking() && again?.at && again.at !== this.resumed) { this.resumed = again.at; this.start(again.folder, cx, again.space, true); }
     if (!checking() && pull?.at && pull.at !== this.pulled) { this.pulled = pull.at; this.openPull(pull, cx); }
     if (!checking() && wanted?.at && wanted.at !== this.added) { this.added = wanted.at; this.addCloud(wanted.title, cx); }
     const working = (g) => g.list.some((entry) => entry.space);
@@ -765,7 +782,7 @@ export default class Projects extends View {
       .child(v_flex().flex_1().min_w(0)
         .child(div().text_size(12.5).font_medium().text_color(t.foreground).child("Projects"))
         .when(Boolean(root), (el) => el.child(div().text_size(11).text_color(t.dim).truncate().child(tilde(root ?? "")))))
-      .when(Boolean(root), (el) => el.child(button("projects-clone", "folder-plus", "Clone a repository into a new space", () => clone(this.argv))))
+      .when(Boolean(root), (el) => el.child(button("projects-clone", "folder-plus", "Clone a repository into a new space", () => clone())))
       .when(Boolean(root), (el) => el.child(button("projects-root", "folder", "Change folder", (_e, cx) => this.choose(cx))))
       .child(button("projects-hide", "x", "Hide projects", () => run("layout.hide", { id: BLOCK })));
     const note = (text) => div().px(14).py(8).text_size(12).text_color(t.dim).child(text);
@@ -799,6 +816,12 @@ export default class Projects extends View {
           .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { cloud.all = !cloud.all; cx.notify(); })
           .child(cloud.all ? "Show fewer" : `Show ${cloud.rows.length - 5} more`)))
         .when(rest.length > 0, (el) => el.child(section("Other projects")).children(rest.flatMap((g) => this.rows(g.project, g.list, t))));
-    return v_flex().id("projects").size_full().min_w(0).bg(t.chrome).text_size(12.5).child(head).child(body);
+    // Which agent a click starts, when there is more than one to pick from.
+    const starts = h_flex().id("projects-agent").h(24).flex_none().mx(6).mb(2).px(8).gap(6).items_center().rounded(6).text_size(11.5).text_color(t.dim).cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("The agent sessions start with")
+      .on_click(() => openOverlay({ mod: "projects", kind: "popup", width: 210, props: { menu: { agents: true } } }))
+      .child(div().flex_none().child("Starts")).child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(this.agents.chosen.name)).child(icon("chevron-down", 12));
+    return v_flex().id("projects").size_full().min_w(0).bg(t.chrome).text_size(12.5).child(head)
+      .when(Boolean(root) && this.agents.list.length > 1, (el) => el.child(starts)).child(body);
   }
 }

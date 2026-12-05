@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "herdr";
+import { hc, exec, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window, knownAgents } from "herdr";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -10,6 +10,7 @@ const SECTIONS = [
   { id: "look", title: "Look", icon: "palette" },
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
   { id: "machines", title: "Machines", icon: "server" },
+  { id: "agents", title: "Agents", icon: "bot" },
   { id: "alerts", title: "Alerts", icon: "bell" },
   { id: "updates", title: "Updates", icon: "refresh" },
   { id: "privacy", title: "Privacy", icon: "shield" },
@@ -959,6 +960,33 @@ export default class Settings extends View {
     return this.group(t, "Machines", [...rows, footer], "Your computers, reached over ssh. Their terminals keep running when you disconnect.");
   }
 
+  // Agents ---------------------------------------------------------------
+
+  // settings.json's "agent": the programs.json key of the agent the Projects,
+  // Tasks and Review columns start. Claude Code when unset.
+  agents(t, cx) {
+    if (!this.agentList && !this.agentLoading) {
+      this.agentLoading = true;
+      cx.spawn(async (cx) => {
+        try { this.agentList = (await knownAgents()).filter((a) => a.installed); } catch { this.agentList = []; }
+        this.agentLoading = false;
+        cx.notify();
+      });
+    }
+    const now = typeof this.person.agent === "string" && this.person.agent ? this.person.agent : "claude";
+    const list = this.agentList ?? [];
+    const picker = h_flex().max_w(360).flex_wrap().gap(6).children(list.map((agent) =>
+      div().id(`st-agent-${agent.key}`).px(12).py(4).rounded(6).border_1().text_size(13).cursor_pointer()
+        .when(now === agent.key, (el) => el.bg(t.raised).text_color(t.foreground).border_color(t.accent))
+        .when(now !== agent.key, (el) => el.text_color(t.muted).border_color(t.border).hover((s) => s.text_color(t.foreground)))
+        .on_click((_e, cx) => this.change((p) => { if (agent.key === "claude") delete p.agent; else p.agent = agent.key; }, cx))
+        .child(agent.name)))
+      .when(!list.length, (el) => el.child(div().text_size(12).text_color(t.muted).child(this.agentList ? "No agent found on this computer." : "Looking…")));
+    return this.group(t, "Sessions", [
+      this.row(t, "Start sessions with", "The agent the Projects, Tasks and Review columns start. The new-tab menu still offers every one.", picker),
+    ], "An agent is listed once it is installed. Add your own in programs.json with a run command.");
+  }
+
   // Alerts ---------------------------------------------------------------
 
   alerts(t) {
@@ -1206,6 +1234,8 @@ export default class Settings extends View {
                         ? this.keyboard(t)
                       : this.section === "machines"
                         ? this.machines(t)
+                      : this.section === "agents"
+                        ? this.agents(t, cx)
                       : this.section === "alerts"
                         ? this.alerts(t)
                         : this.section === "privacy"

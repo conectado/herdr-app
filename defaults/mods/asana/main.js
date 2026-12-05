@@ -11,6 +11,8 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, hc, home, run, theme, props, shared, setShared, window, checking, layout, spaces, panes, agents, notify, openOverlay, closeOverlay } from "herdr";
 import { me as readMe, projects as readProjects, sections as readSections, fields as readFields, tasks as readTasks, saveToken, applyStatus } from "./api.js";
 import { changeText, detectFields, linksFor, pointsText, projectOf, rowOf, taskPrompt, tasksFor, toneOf } from "./shape.js";
+import { sessionIn } from "./agent.js";
+import { agentChoice } from "./agent-ui.js";
 import { DO, LINKS, PENDING, initMenu, renderMenu, initStart, renderStart, initPick, renderPick } from "./work.js";
 
 // The tasks each open space is on, for every mod: { [space id]: [{ gid, name, points, status }] }.
@@ -158,11 +160,11 @@ export default class Asana extends View {
       if (what.kind !== "bring") return;
       const board = boards()[what.board], task = (this.tasks[what.board] ?? []).find((t) => t.gid === what.task);
       if (!board || !task) return;
-      const here = agents().filter((a) => a.space === what.space), agent = here.find((a) => a.program?.key === "claude") ?? here[0];
-      if (!agent) return notify({ title: "No session in this space", body: "Start Claude Code there first, or use Start on the task.", level: "warning" });
+      const chosen = (await agentChoice()).chosen, agent = sessionIn(what.space, chosen, agents(), panes(), spaces());
+      if (!agent) return notify({ title: "No session in this space", body: `Start ${chosen.name} there first, or use Start on the task.`, level: "warning" });
       try {
         const r = await hc(["send", agent.address, taskPrompt(task, board, false)]);
-        if (r.code === 0) notify({ title: `Sent to ${agent.program?.name ?? "the agent"}`, body: task.name });
+        if (r.code === 0) notify({ title: `Sent to ${agent.name}`, body: task.name });
         else notify({ title: "Couldn't send it", body: r.stderr.trim() || r.stdout.trim(), level: "warning" });
       } catch (e) {
         notify({ title: "Couldn't send it", body: String(e?.message ?? e), level: "warning" });
@@ -205,7 +207,7 @@ export default class Asana extends View {
     return v_flex().id(`task-${board.gid}-${task.gid}`).min_h(42).flex_none().px(10).py(5).gap(3).justify_center().rounded(7).text_color(t.foreground)
       .hover((s) => s.bg(t.hover)).tooltip(on ? `${task.name} (click: go to its space)` : `${task.name} (click: start it in a new worktree)`)
       // A click goes to the space on its branch, or starts it; the rest is in its menu.
-      .on_click(() => (on ? run("space.select", { id: on }) : openOverlay({ mod: "asana", kind: "dialog", width: 480, height: 380, props: { start: { task, board } } })))
+      .on_click(() => (on ? run("space.select", { id: on }) : openOverlay({ mod: "asana", kind: "dialog", width: 480, height: 420, props: { start: { task, board } } })))
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.openMenu(task, board); })
       .when(Boolean(tied), (el) => el.child(h_flex().gap(5).items_center().text_size(10.5).text_color(on ? t.accent : t.dim)
         .child(icon("git-branch", 11)).child(div().min_w(0).truncate().child(`${tied.project} · ${tied.branch}`))))

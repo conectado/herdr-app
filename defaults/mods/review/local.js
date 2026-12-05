@@ -5,9 +5,11 @@
 // folder, until they are sent or removed.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
-import { agents, exec, hc, run, theme, notify, settings, checking, readTextFile, window } from "herdr";
+import { agents, panes, spaces, exec, hc, theme, notify, settings, checking, readTextFile, window } from "herdr";
 import { pieces, commentRow, contextPrompt, diffLines, localFiles, localPrompt, parseContext, snippetOf, structureOf } from "./shape.js";
 import { ask, askSession } from "./ask.js";
+import { sessionIn } from "./agent.js";
+import { agentChoice, startAgent } from "./agent-ui.js";
 import { colorsOf, SYNTAX } from "./colors.js";
 
 // Reads write nothing under .git, as in the changes mod.
@@ -40,6 +42,10 @@ export function initLocal(view, cx, showing) {
   view.localInput = TextareaState.new({ value: "", placeholder: "Your comment", rows: 3 });
   view.localScroll = ScrollHandle.new();
   if (checking()) return;
+  // The send button names the agent a new session would start with.
+  const named = (cx) => agentChoice().then((choice) => { view.local.agent = choice.chosen.key === "claude" ? "Claude" : choice.chosen.name; cx.notify(); }, () => {});
+  cx.spawn(named);
+  cx.timer.every(20000, (cx) => { if (view.local.at && showing()) cx.spawn(named); });
   // The checkout changes under the review (the session edits it): looked at every few seconds while it shows.
   // The file whose diff runs past the top keeps its row there: looked for as the list scrolls.
   cx.timer.every(150, (cx) => {
@@ -158,10 +164,11 @@ function send(view, space, at, cx) {
   local.sending = true;
   cx.notify();
   cx.spawn(async (cx) => {
-    const here = agents().filter((a) => a.space === space.id), agent = here.find((a) => a.program?.key === "claude") ?? here[0];
-    let problem = null;
+    let problem = null, agent = null;
     try {
-      if (!agent) run("tab.new", { space: space.id, argv: view.argv, task: text });
+      const chosen = (await agentChoice()).chosen;
+      agent = sessionIn(space.id, chosen, agents(), panes(), spaces());
+      if (!agent) await startAgent(cx, chosen, { space: space.id, task: text });
       else {
         const r = await hc(["send", agent.address, text]);
         if (r.code !== 0) problem = r.stderr.trim() || r.stdout.trim() || "The session didn't take it.";
@@ -171,7 +178,7 @@ function send(view, space, at, cx) {
     if (problem) notify({ title: "Couldn't send the review", body: problem, level: "warning" });
     else {
       keep(at.folder, { comments: [] });
-      notify({ title: agent ? `Sent to ${agent.program?.name ?? "the session"}` : "Started a session on the review", body: what });
+      notify({ title: agent ? `Sent to ${agent.name}` : "Started a session on the review", body: what });
     }
     cx.notify();
   });
@@ -378,7 +385,7 @@ export function renderLocal(view, space, folder, base, back, cx) {
       .child(div().text_size(11).text_color(t.dim).child(`${local.files.filter(seen).length}/${local.files.length} seen`))
       .child(div().text_size(11).text_color(t.ansi2).child(`+${add_}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`)))
     .child(h_flex().h(30).flex_none().px(12).pb(8).gap(6).items_center()
-      .child(small("local-send", local.sending ? "Sending…" : `Send ${comments.length || ""} to Claude`.replace("  ", " "), comments.length ? "Hand these comments to the space's session, which answers each. Nothing goes to GitHub" : "Click a line, a file's pen or Overall to leave a comment first", comments.length > 0, (cx) => send(view, space, at, cx)))
+      .child(small("local-send", local.sending ? "Sending…" : `Send ${comments.length || ""} to ${local.agent ?? "Claude"}`.replace("  ", " "), comments.length ? "Hand these comments to the space's session, which answers each. Nothing goes to GitHub" : "Click a line, a file's pen or Overall to leave a comment first", comments.length > 0, (cx) => send(view, space, at, cx)))
       .child(small("local-overall", "Overall comment", "A comment on the change as a whole", false, (cx) => begin({}, cx)))
       .child(div().flex_1())
       .when(comments.length > 0, (el) => el.child(small("local-clear", "Discard all", "Remove every comment of this review", false, (cx) => { keep(folder, { comments: [] }); cx.notify(); }))))

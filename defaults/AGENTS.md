@@ -1155,6 +1155,18 @@ What's about the user, never a look:
   then Restart (or run `app.restart`). The app and `appHome()` stay on Windows.
   Setup can install `hc` in the distro or continue without WSL. Herdr keeps the
   distro running after the window closes and releases it when you switch environments.
+- `agent`: the `programs.json` key of the agent the Projects, Tasks and Review
+  columns start (`"agent": "codex"`); Claude Code when unset. Pick it in
+  Settings > Agents or in the Projects column's Starts row (shown when more
+  than one agent is installed); the dialogs that start a session (New space,
+  Clone, Start task) offer the same agents for that one start. Read each time
+  a session is started. What only Claude Code can do stays with it whatever is
+  picked: resuming a folder's last session and the Sessions list, cloud
+  sessions, bringing sessions back after a restart, and the Review column's
+  drafts, ranking and Contextify. Clicking a project with another agent picked
+  starts a new session each time. Review comments and tasks go to the picked
+  agent's session in the space when it has one (found by its program, so it
+  need not report a status), else to any agent there, else a new session.
 - `worktrees`: `{ "directory": "~/Developer/worktrees" }` sets where the shipped
   New worktree dialog creates checkouts: `<directory>/<repo>/<branch>` (branch
   slashes become dashes). Default: `~/.herdr/worktrees`. Use an absolute path or
@@ -1299,6 +1311,12 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   Local Linux launches keep interactive non-login shells. Local and remote checks
   include functions in bash and zsh; fish checks find executables only. Installation
   checks are cached for up to a minute; changing the commands checks again.
+  `"task": "type"` next to `run` is for an agent that takes no first message
+  as an argument: where the Projects, Tasks and Review columns start it on a
+  message, they start it bare and type the message (`hc send`) once its screen
+  has drawn and stopped changing, within two minutes, and type nothing when
+  it has ended by then. Other starts (`space.new`/`tab.new` with `task`)
+  still append the message to `run`.
   Invalid JSON is reported in `programs.error` (a valid file has no error).
 - It follows what runs in the terminal now (lazygit, nvim), else what it
   started with.

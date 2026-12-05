@@ -7,6 +7,8 @@ import { spaces, panes, agents, layout, hc, exec, run, openOverlay, theme, share
 import { pull as readPull, jobLog } from "./github.js";
 import { hunkSyntax, pieces, commitsOf, fixPrompt, hunkRows, orderThreads, parseRank, rankPrompt, stageOf, structureOf, TRAILER } from "./shape.js";
 import { ask } from "./ask.js";
+import { sessionIn } from "./agent.js";
+import { agentChoice, startAgent } from "./agent-ui.js";
 import { inCheckout } from "./git.js";
 import { colorsOf, SYNTAX } from "./colors.js";
 import { initLocal, localMode, renderLocal, setLocalMode } from "./local.js";
@@ -211,15 +213,14 @@ function fix(view, space, item, mode, cx) {
     const log = item.check?.job ? (await readLog(view, item.check, cx)).text : null;
     const text = fixPrompt(pull, { ...item, log }, mode);
     if (item.thread) localStorage.setItem("sent", JSON.stringify({ ...sentItems(), [`thread-${item.thread.id}`]: { mode, at: Date.now() } }));
-    const here = agents().filter((a) => a.space === space.id);
-    const agent = here.find((a) => a.program?.key === "claude") ?? here[0];
+    const chosen = (await agentChoice()).chosen, agent = sessionIn(space.id, chosen, agents(), panes(), spaces());
     if (!agent) {
-      run("tab.new", { space: space.id, argv: view.argv, task: text });
-      return notify({ title: mode === "discuss" ? "Started a session on it" : "Started a session to fix it", body: what });
+      notify({ title: mode === "discuss" ? "Started a session on it" : "Started a session to fix it", body: what });
+      return startAgent(cx, chosen, { space: space.id, task: text }).catch((e) => notify({ title: "Couldn't hand it over", body: String(e?.message ?? e), level: "warning" }));
     }
     try {
       const r = await hc(["send", agent.address, text]);
-      if (r.code === 0) notify({ title: `Sent to ${agent.program?.name ?? "the agent"}`, body: what });
+      if (r.code === 0) notify({ title: `Sent to ${agent.name}`, body: what });
       else notify({ title: "Couldn't send it", body: r.stderr.trim() || r.stdout.trim(), level: "warning" });
     } catch (e) {
       notify({ title: "Couldn't send it", body: String(e?.message ?? e), level: "warning" });
