@@ -58,7 +58,7 @@ test-base *args:
 [linux]
 test:
     bun install --frozen-lockfile
-    bun test scripts/api-lock.test.ts scripts/changes.test.ts scripts/changes-diff.test.ts scripts/revive.test.ts scripts/files.test.ts scripts/machine-add.test.ts scripts/picker.test.ts scripts/review.test.ts scripts/asana.test.ts scripts/projects-clone.test.ts scripts/agent-choice.test.ts scripts/palette.test.ts scripts/agents.test.ts scripts/spaces.test.ts scripts/mod-storage.test.ts scripts/default-layout-storage.test.ts scripts/worktree.test.ts scripts/settings.test.ts scripts/tabs.test.ts
+    bun test scripts/api-lock.test.ts scripts/changes.test.ts scripts/changes-diff.test.ts scripts/revive.test.ts scripts/files.test.ts scripts/machine-add.test.ts scripts/picker.test.ts scripts/review.test.ts scripts/asana.test.ts scripts/projects-clone.test.ts scripts/projects-branches.test.ts scripts/agent-choice.test.ts scripts/palette.test.ts scripts/agents.test.ts scripts/spaces.test.ts scripts/mod-storage.test.ts scripts/default-layout-storage.test.ts scripts/worktree.test.ts scripts/settings.test.ts scripts/tabs.test.ts
     cargo test --locked -p herdr-app -p herdr-shell
     bash scripts/test-base
 
@@ -66,7 +66,7 @@ test:
 [windows]
 test:
     bun install --frozen-lockfile
-    bun test scripts/api-lock.test.ts scripts/changes.test.ts scripts/changes-diff.test.ts scripts/revive.test.ts scripts/files.test.ts scripts/machine-add.test.ts scripts/picker.test.ts scripts/review.test.ts scripts/asana.test.ts scripts/projects-clone.test.ts scripts/agent-choice.test.ts scripts/palette.test.ts scripts/agents.test.ts scripts/spaces.test.ts scripts/mod-storage.test.ts scripts/default-layout-storage.test.ts scripts/worktree.test.ts scripts/settings.test.ts scripts/tabs.test.ts
+    bun test scripts/api-lock.test.ts scripts/changes.test.ts scripts/changes-diff.test.ts scripts/revive.test.ts scripts/files.test.ts scripts/machine-add.test.ts scripts/picker.test.ts scripts/review.test.ts scripts/asana.test.ts scripts/projects-clone.test.ts scripts/projects-branches.test.ts scripts/agent-choice.test.ts scripts/palette.test.ts scripts/agents.test.ts scripts/spaces.test.ts scripts/mod-storage.test.ts scripts/default-layout-storage.test.ts scripts/worktree.test.ts scripts/settings.test.ts scripts/tabs.test.ts
     cargo test --locked -p herdr-app -p herdr-shell
 
 docs-generate: build

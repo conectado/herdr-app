@@ -225,7 +225,10 @@ in the right-click menu always starts a fresh one. Beside each name, in
 parentheses, is what its Claude Code session is about: an open space's
 live session title, else the title of the folder's last session.
 Every further space of a project is a git worktree: the + on its row (New
-space in its menu) asks for a branch, adds a worktree of each of its repos
+space in its menu) asks for a branch (a new name, or an existing branch
+picked from the list under the field: a local one is checked out, a
+remote's gets a local branch tracking it; the remotes are fetched while
+the dialog is open), adds a worktree of each of its repos
 at `<worktrees.directory>/<project>/<branch>` (one folder per repo inside
 it for a project of several) and starts Claude Code there. When such a
 space closes, from anywhere, its worktrees are removed without force and a

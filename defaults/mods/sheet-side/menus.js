@@ -127,7 +127,7 @@ export class SidebarMenu {
       // A worktree of the space's project (of each of its repos, for a folder of several) with Claude Code started in it: the projects mod's.
       ...(local ? [{ label: "New worktree session", icon: "git-branch", action: () => {
         closeOverlay(props().overlay);
-        openOverlay({ mod: "projects", kind: "dialog", width: 440, height: 264, props: { create: { folder: local.folder } } });
+        openOverlay({ mod: "projects", kind: "dialog", width: 440, height: 420, props: { create: { folder: local.folder } } });
       } }] : []),
       ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),

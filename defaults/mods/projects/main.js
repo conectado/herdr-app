@@ -10,6 +10,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spaces, panes, terminals, machines, exec, hc, home, appHome, readTextFile, theme, run, props, shared, setShared, pickFolder, knownAgents, openOverlay, closeOverlay, notify, window, checking, layout } from "herdr";
 import { cloneTarget } from "./clone.js";
+import { branchList, branchNamed, matchBranches, mergeBranches, worktreeAdd } from "./branches.js";
 import { CLAUDE } from "./agent.js";
 import { agentChoice, agentChips, setAgent } from "./agent-ui.js";
 
@@ -57,6 +58,18 @@ const slug = (branch) => branch.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}._-]+
 async function git(cwd, args) {
   const r = await exec("git", args, { cwd, timeout: 600_000 });
   return { ok: r.code === 0, err: (r.stderr || r.stdout || "").trim() };
+}
+
+const checkout = (project, repo) => (repo ? `${project.path}/${repo}` : project.path);
+
+// Each repo's branches, local and its remotes', the last committed to first.
+async function readBranches(project) {
+  const lists = new Map();
+  for (const repo of project.repos) {
+    const r = await exec("git", ["for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/heads", "refs/remotes"], { cwd: checkout(project, repo) });
+    lists.set(repo, r.code === 0 ? branchList(r.stdout) : []);
+  }
+  return lists;
 }
 
 // Where a space is now: its first terminal's live folder, else where it was made.
@@ -249,7 +262,7 @@ async function listProjects(root) {
 }
 
 function create(project) {
-  openOverlay({ mod: "projects", kind: "dialog", width: 440, height: 264, props: { create: { project } } });
+  openOverlay({ mod: "projects", kind: "dialog", width: 440, height: 420, props: { create: { project } } });
 }
 
 function clone() {
@@ -303,6 +316,7 @@ export default class Projects extends View {
             this.project = projects.find((q) => inside(folder, q.path) || q.trees.some((tree) => inside(folder, tree)) || inside(folder, `${wt}/${q.name}`)) ?? null;
             if (!this.project) this.error = `${tilde(folder)} is not in a project under ${tilde(root)}.`;
             else if (!this.project.repos.length) this.error = `${this.project.name} has no git repository to make a worktree of.`;
+            else this.loadBranches(this.project, cx);
           } catch (e) {
             this.error = String(e?.message ?? e);
           }
@@ -311,7 +325,9 @@ export default class Projects extends View {
         });
       }
       this.text = "";
-      this.input = InputState.new({ value: "", placeholder: "branch name" });
+      this.branches = new Map();
+      if (p.create.project && !checking()) this.loadBranches(p.create.project, cx);
+      this.input = InputState.new({ value: "", placeholder: "branch name, new or existing" });
       this.input.on("change", (_e, cx) => { this.text = this.input.value(); this.error = ""; cx.notify(); });
       this.input.on("submit", (_e, cx) => this.createSpace(cx));
       this.input.focus();
@@ -425,21 +441,35 @@ export default class Projects extends View {
     this.scan(cx);
   }
 
+  // The dialog's branches to pick from: what the repos have now, then again
+  // once their remotes were asked (quietly: offline only means an older list).
+  loadBranches(project, cx) {
+    cx.spawn(async (cx) => {
+      this.branches = await readBranches(project);
+      this.fetching = true;
+      cx.notify();
+      await Promise.all(project.repos.map((repo) => exec("env", ["GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -o BatchMode=yes", "git", "fetch", "--quiet", "--all"], { cwd: checkout(project, repo), timeout: 60_000 }).catch(() => {})));
+      this.branches = await readBranches(project);
+      this.fetching = false;
+      cx.notify();
+    });
+  }
+
   createSpace(cx) {
     if (this.busy) return;
-    const project = props().create.project ?? this.project, argv = this.agents.chosen.run, branch = this.text.trim(), name = slug(branch);
+    const project = props().create.project ?? this.project, argv = this.agents.chosen.run, typed = this.text.trim();
     if (!project?.repos.length) return;
-    if (!name) { this.error = "Type a branch name."; return cx.notify(); }
+    if (!slug(typed)) { this.error = "Type a branch name."; return cx.notify(); }
     this.busy = true;
     this.error = "";
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const folder = `${await worktreeRoot()}/${project.name}/${name}`;
+        // "origin/x" typed is the branch x, in every repo and in the folder's name.
+        const lists = await readBranches(project), branch = branchNamed(mergeBranches([...lists.values()]), typed)?.name ?? typed;
+        const folder = `${await worktreeRoot()}/${project.name}/${slug(branch)}`;
         for (const repo of project.repos) {
-          const main = repo ? `${project.path}/${repo}` : project.path, tree = repo ? `${folder}/${repo}` : folder;
-          const exists = (await git(main, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`])).ok;
-          const r = await git(main, exists ? ["worktree", "add", tree, branch] : ["worktree", "add", "-b", branch, tree, "HEAD"]);
+          const r = await git(checkout(project, repo), worktreeAdd(lists.get(repo), branch, repo ? `${folder}/${repo}` : folder).args);
           if (!r.ok) throw new Error(r.err || "git worktree add failed.");
         }
         run("space.new", { folder, argv });
@@ -610,6 +640,18 @@ export default class Projects extends View {
       .text_color(primary ? t.solid_foreground : t.foreground).text_size(12.5).font_medium().cursor_pointer()
       .hover((s) => s.opacity(0.88)).on_click(action).child(text);
     const what = project.repos.length > 1 ? `a worktree of ${project.repos.join(" and ")}` : "a worktree";
+    // What Create does with the typed branch, per repo when they differ.
+    const typed = this.text.trim(), all = cloning ? [] : mergeBranches([...this.branches.values()]), offered = matchBranches(all, typed);
+    const branch = branchNamed(all, typed)?.name ?? typed;
+    const says = (plan) => (plan.from === "local" ? "an existing branch" : plan.from ? `a new branch tracking ${plan.from}` : "a new branch from HEAD");
+    const plans = cloning ? [] : project.repos.map((repo) => ({ repo, text: says(worktreeAdd(this.branches.get(repo) ?? [], branch, "")) }));
+    const plan = !typed || !plans.length ? (this.fetching ? "Asking the remotes for their branches…" : "")
+      : plans.every((p) => p.text === plans[0].text) ? `${plans[0].text[0].toUpperCase()}${plans[0].text.slice(1)}.` : plans.map((p) => `${p.repo}: ${p.text}`).join("; ");
+    const pick = (b) => h_flex().id(`pc-branch-${b.name}`).h(26).flex_none().px(8).gap(8).rounded(6).items_center().cursor_pointer()
+      .when(b.name === branch, (el) => el.bg(t.selected)).when(b.name !== branch, (el) => el.hover((s) => s.bg(t.hover)))
+      .on_click((_e, cx) => { this.input.set_value(b.name); this.text = b.name; this.error = ""; this.input.focus(); cx.notify(); })
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(b.name))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(b.local ? "local" : b.remote));
     return v_flex().id("project-create").track_focus(this.handle)
       .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(overlay); cx.stop_propagation(); } })
       .size_full().p(18).gap(10).bg(t.popover).text_color(t.foreground)
@@ -617,10 +659,12 @@ export default class Projects extends View {
         .child(div().text_size(11).text_color(t.dim).child("Esc")))
       .child(div().text_size(11.5).text_color(t.dim).child(cloning
         ? `Clones it into ${tilde(`${typeof root === "string" ? root : ""}/${target?.name ?? "<name>"}`)} and starts a session there.`
-        : `Makes ${what} on this branch and starts a session there.`))
+        : `Makes ${what} on this branch, an existing one or a new one, and starts a session there.`))
       .child(Input.new(this.input).h(36).px(10).rounded(9).border_1().border_color(t.accent).bg(t.background).text_size(12.8).text_color(t.foreground))
       .when(this.agents.list.length > 1, (el) => el.child(agentChips(t, "pc-agent", this.agents.list, this.agents.chosen, (agent, _e, cx) => { this.agents.chosen = agent; cx.notify(); })))
-      .child(div().flex_1().min_h(0).text_size(11.5).text_color(this.error ? t.blocked : t.dim).child(this.error || (this.busy ? (cloning ? "Cloning…" : "Creating…") : "")))
+      .when(!cloning, (el) => el.child(v_flex().id("pc-branches").flex_1().min_h(0).gap(1).overflow_y_scrollbar().children(offered.map(pick))))
+      .child(div().when(cloning, (el) => el.flex_1().min_h(0)).when(!cloning, (el) => el.flex_none().min_h(16)).text_size(11.5).text_color(this.error ? t.blocked : t.dim)
+        .child(this.error || (this.busy ? (cloning ? "Cloning…" : "Creating…") : plan)))
       .child(h_flex().gap(8).justify_end()
         .child(button("pc-cancel", "Cancel", false, () => closeOverlay(overlay)))
         .child(cloning ? button("pc-clone", "Clone", true, (_e, cx) => this.cloneRepo(cx)) : button("pc-create", "Create", true, (_e, cx) => this.createSpace(cx))));
