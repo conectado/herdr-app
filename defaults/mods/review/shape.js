@@ -239,16 +239,31 @@ export function commitsOf(log) {
 // Where an unresolved thread stands for the person fixing it:
 //   "unresolved": nothing done since the last thing someone else said on it,
 //   "working": put before the session since then, or fixed in a commit not pushed yet,
-//   "fixed": a pushed commit names it and nobody has said anything since.
+//   "fixed": a pushed commit names it and nobody has said anything since
+//   (`answered` once the person replied after that commit).
 // A reviewer's new comment after a fix sends it back to "unresolved" (`reopened`).
 // `sent`: { mode, at } when it was put before the session; `commit`: { hash, at } naming it;
 // `unpushed`: the checkout's commits no remote has.
 export function stageOf(thread, { sent, commit, unpushed, login }) {
-  const me = (login ?? "").toLowerCase();
-  const said = Math.max(0, ...thread.comments.filter((c) => c.author.toLowerCase() !== me).map((c) => Date.parse(c.at) || 0));
+  const said = lastSaid(thread, login, false);
   const fix = commit && commit.at >= said ? commit : null;
-  if (fix) return { stage: (unpushed ?? []).includes(fix.hash) ? "working" : "fixed", commit: fix, reopened: false };
+  if (fix) return { stage: (unpushed ?? []).includes(fix.hash) ? "working" : "fixed", commit: fix, reopened: false, answered: lastSaid(thread, login, true) >= fix.at };
   return { stage: sent && sent.at >= said ? "working" : "unresolved", commit: null, reopened: Boolean(commit) };
+}
+
+// When the person (`mine`) or anyone else last wrote on a thread, in ms; 0 for never.
+function lastSaid(thread, login, mine) {
+  const me = (login ?? "").toLowerCase();
+  return Math.max(0, ...thread.comments.filter((c) => (c.author.toLowerCase() === me) === mine).map((c) => Date.parse(c.at) || 0));
+}
+
+// A thread resolved on GitHub that someone else wrote on after the person's
+// last word there (their reply, or the commit naming it): it stands as
+// unresolved again. Without either there is nothing to tell a late comment by.
+export function revived(thread, { commit, login }) {
+  if (!thread.resolved) return false;
+  const mine = Math.max(lastSaid(thread, login, true), commit?.at ?? 0);
+  return mine > 0 && lastSaid(thread, login, false) > mine;
 }
 
 // What goes to the checkout's agent about a review thread or a failing check.

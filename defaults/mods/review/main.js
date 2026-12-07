@@ -4,7 +4,8 @@
 // the ones they review) and says which one each open space is on.
 // { view: "panel" } is the shown space's pull request beside its panes (panel.js).
 // { commit: { … } } is the dialog that commits a review thread's fix (commit.js).
-// { respond: { … } } is the dialog that replies on a review thread (respond.js).
+// { respond: { … } } is the dialog that replies on a review thread (respond.js),
+// { respondAll: { … } } the one that replies on every fixed thread (respond-all.js).
 // { token: { owners, space } } is the dialog that takes a token: for one of
 // those owners (the shown space's, first by default) or for the rest.
 import { View, div, svg } from "gpui-kit";
@@ -14,6 +15,7 @@ import { lists, saveToken } from "./github.js";
 import { initPanel, renderPanel } from "./panel.js";
 import { initCommit, renderCommit } from "./commit.js";
 import { initRespond, renderRespond } from "./respond.js";
+import { initRespondAll, renderRespondAll } from "./respond-all.js";
 import { expiring, ownersOf, pickPull, pullKey, pullsFor, remotesOf } from "./shape.js";
 
 // Which pull each open space is on, for every mod: { [space id]: { key, repo, number, role, ci, unresolved, folder, others, pending } },
@@ -49,6 +51,7 @@ export default class Review extends View {
     this.handle = cx.focus_handle();
     if (props()?.commit) return initCommit(this, cx);
     if (props()?.respond) return initRespond(this, cx);
+    if (props()?.respondAll) return initRespondAll(this, cx);
     const dialog = props()?.token;
     if (dialog) {
       this.owner = dialog.owners[0] ?? "*";
@@ -234,6 +237,7 @@ export default class Review extends View {
     if (props()?.token) return this.dialog();
     if (props()?.commit) return renderCommit(this);
     if (props()?.respond) return renderRespond(this);
+    if (props()?.respondAll) return renderRespondAll(this);
     if (props()?.view === "panel") return renderPanel(this, cx);
     const t = theme(), saved = shared(TOKEN);
     if (!checking() && saved?.at && saved.at !== this.saved) { this.saved = saved.at; this.refresh(cx, true); }

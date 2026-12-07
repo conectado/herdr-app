@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { authorMark, stageOf, commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
+import { authorMark, revived, stageOf, commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
 import { hunkSyntax, pieces, syntaxTokens, contextPrompt, parseContext, snippetOf, commentRow, diffLines, localFiles, localPrompt, hunkRows, markLine, structureOf } from "../defaults/mods/review/shape.js";
 
 const node = (over: Record<string, unknown> = {}) => ({
@@ -202,8 +202,8 @@ test("a thread is unresolved, being worked on, or fixed, and a reviewer's new wo
   const commit = { hash: "abc", at: at("2026-12-01T12:00:00Z") };
   expect(stageOf(asked, { login: "gabi" })).toEqual({ stage: "unresolved", commit: null, reopened: false });
   expect(stageOf(asked, { login: "gabi", sent: { mode: "discuss", at: at("2026-12-01T11:00:00Z") } }).stage).toBe("working");
-  expect(stageOf(asked, { login: "gabi", commit, unpushed: ["abc"] })).toEqual({ stage: "working", commit, reopened: false });
-  expect(stageOf(asked, { login: "gabi", commit, unpushed: [] })).toEqual({ stage: "fixed", commit, reopened: false });
+  expect(stageOf(asked, { login: "gabi", commit, unpushed: ["abc"] })).toEqual({ stage: "working", commit, reopened: false, answered: false });
+  expect(stageOf(asked, { login: "gabi", commit, unpushed: [] })).toEqual({ stage: "fixed", commit, reopened: false, answered: false });
   // My own reply after the fix changes nothing; the reviewer's sends it back, whatever was sent before.
   expect(stageOf(thread(["ana", "2026-12-01T10:00:00Z"], ["Gabi", "2026-12-01T13:00:00Z"]), { login: "gabi", commit, unpushed: [] }).stage).toBe("fixed");
   const again = thread(["ana", "2026-12-01T10:00:00Z"], ["ana", "2026-12-01T14:00:00Z"]);
@@ -292,4 +292,23 @@ test("a comment's author is shown by name, initial and a steady color number", (
   expect(authorMark("ana")).toEqual({ name: "ana", bot: false, initial: "A", hue: authorMark("Ana").hue });
   expect(authorMark("coderabbitai[bot]")).toMatchObject({ name: "coderabbitai", bot: true, initial: "C" });
   expect(authorMark("ana").hue).not.toBe(authorMark("bo").hue);
+});
+
+test("a fixed thread is answered once the person replied after the fix", () => {
+  const at = (s: string) => Date.parse(s);
+  const th = { comments: [{ author: "ana", at: "2026-12-01T10:00:00Z" }, { author: "gabi", at: "2026-12-01T10:30:00Z" }] };
+  const commit = { hash: "abc", at: at("2026-12-01T11:00:00Z") };
+  expect(stageOf(th, { login: "gabi", commit })).toEqual({ stage: "fixed", commit, reopened: false, answered: false });
+  th.comments.push({ author: "Gabi", at: "2026-12-01T12:00:00Z" });
+  expect(stageOf(th, { login: "gabi", commit }).answered).toBe(true);
+});
+
+test("a resolved thread someone wrote on after the person's last word is unresolved again", () => {
+  const at = (s: string) => Date.parse(s);
+  const th = (resolved: boolean, ...comments: [string, string][]) => ({ resolved, comments: comments.map(([author, t]) => ({ author, at: `2026-12-01T${t}:00Z` })) });
+  expect(revived(th(true, ["ana", "10:00"], ["gabi", "11:00"], ["ana", "12:00"]), { login: "gabi" })).toBe(true);
+  expect(revived(th(true, ["ana", "10:00"], ["gabi", "11:00"]), { login: "gabi" })).toBe(false);
+  expect(revived(th(true, ["ana", "10:00"], ["ana", "12:00"]), { login: "gabi", commit: { hash: "a", at: at("2026-12-01T11:00:00Z") } })).toBe(true);
+  expect(revived(th(true, ["ana", "10:00"], ["ana", "12:00"]), { login: "gabi" })).toBe(false);
+  expect(revived(th(false, ["ana", "10:00"], ["gabi", "11:00"], ["ana", "12:00"]), { login: "gabi" })).toBe(false);
 });

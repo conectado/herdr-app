@@ -322,7 +322,13 @@ unresolved one) opens a dialog with a reply Claude drafts and the person
 edits (a thread that was sent to the space's session is drafted by that
 session's knowledge: Claude Code answers as a fork of that session that is
 not kept, so nothing is typed into it and its conversation is unchanged;
-otherwise, or when the session isn't found, by a separate read-only run); Send posts it on the thread as the person. That is the only thing
+otherwise, or when the session isn't found, by a separate read-only run); Send posts it on the thread as the person. Reply to all, on the Fixed,
+unresolved section, does it for every fixed thread the person has not
+replied on since its fix: one dialog with a drafted reply per thread, each
+to read, edit or leave out, and one Send for the rest; a replied thread
+shows `replied`. A thread resolved on GitHub that someone else writes
+on after the person's last reply or fix commit is listed under Unresolved
+again. Those replies are the only thing
 Herdr writes to GitHub, and it needs a token with Pull requests: Read and
 write; a read-only token is refused with a message saying so. The checkout is
 looked at every few seconds while the panel shows, and GitHub is asked

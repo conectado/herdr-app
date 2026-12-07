@@ -5,7 +5,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { spaces, panes, agents, layout, hc, exec, run, openOverlay, theme, shared, setShared, window, notify, knownAgents, checking, settings } from "herdr";
 import { pull as readPull, jobLog } from "./github.js";
-import { authorMark, hunkSyntax, pieces, commitsOf, fixPrompt, hunkRows, orderThreads, parseRank, rankPrompt, stageOf, structureOf, TRAILER } from "./shape.js";
+import { authorMark, hunkSyntax, pieces, commitsOf, fixPrompt, hunkRows, orderThreads, parseRank, rankPrompt, revived, stageOf, structureOf, TRAILER } from "./shape.js";
 import { ask } from "./ask.js";
 import { sessionIn } from "./agent.js";
 import { agentChoice, startAgent } from "./agent-ui.js";
@@ -272,11 +272,12 @@ export function renderPanel(view, cx) {
   const pr = view.detail;
   // The commit dialog is another copy of this mod: it says so here, and the checkout is looked at again.
   // So does the reply dialog: then GitHub is asked again, for the new comment.
-  const committed = shared(COMMITTED)?.at, replied = shared("review.replied")?.at;
+  const committed = shared(COMMITTED)?.at, replied = shared("review.replied")?.at ?? null;
+  // One posted before this panel's first look is not news; the first one after it is.
+  if (view.replied === undefined) view.replied = replied;
   if (replied !== view.replied) {
-    const first = view.replied === undefined;
     view.replied = replied;
-    if (!checking() && !first && on.key === view.detailKey) load(view, on, cx, true, true);
+    if (!checking() && on.key === view.detailKey) load(view, on, cx, true, true);
   }
   if (!checking() && committed && committed !== view.committed) { view.committed = committed; cx.spawn(async (cx) => { if (await scan(view, on)) cx.notify(); }); }
   const several = (on.others ?? 0) > 0;
@@ -306,11 +307,12 @@ export function renderPanel(view, cx) {
       .on_click((_e, cx) => { if (!isOpen) opening?.(cx); toggle(id, isOpen, cx); })
       .child(icon(isOpen ? "chevron-down" : "chevron-right", 11).text_color(t.dim)).child(row))
     .when(isOpen, (el) => el.child(body()));
-  const section = (id, title, count, tone, startsOpen, rows) => {
+  const section = (id, title, count, tone, startsOpen, rows, extra = null) => {
     const isOpen = open[id] ?? startsOpen;
     return fold(id, isOpen, h_flex().flex_1().min_w(0).gap(6).items_center()
       .child(div().font_medium().child(title))
-      .child(div().text_size(11).text_color(tone ?? t.dim).child(String(count))), () => v_flex().pl(6).gap(1).children(rows()));
+      .child(div().text_size(11).text_color(tone ?? t.dim).child(String(count)))
+      .when(Boolean(extra), (el) => el.child(div().flex_1()).child(extra)), () => v_flex().pl(6).gap(1).children(rows()));
   };
   const act = (id, label, tip, item, mode, strong) => h_flex().id(id).h(22).px(7).flex_none().items_center().rounded(6).text_size(11.5).cursor_pointer()
     .bg(strong ? t.raised : t.background).border_1().border_color(t.border).text_color(strong ? t.foreground : t.muted)
@@ -375,11 +377,12 @@ export function renderPanel(view, cx) {
   };
 
   // Respond drafts a reply with Claude and posts what the person makes of it: the one thing here that writes to GitHub.
+  // What a reply dialog needs of a thread: the session it was sent to, when one is still there, drafts from what it knows.
+  const replyTo = (th, commit) => ({ commit: commit ?? null,
+    session: sent[`thread-${th.id}`] ? agents().find((a) => a.space === space.id && a.program?.key === "claude")?.address ?? null : null,
+    thread: { id: th.id, path: th.path, line: th.line, comments: th.comments.map((c) => ({ author: c.author, body: c.body })) } });
   const respond = (th, id, commit) => small(`${id}-respond`, "Respond", "Reply on GitHub: Claude drafts it, you edit and send", Boolean(commit), () => openOverlay({ mod: "review", kind: "dialog", width: 640, height: 480,
-    props: { respond: { folder: on.folder, argv: view.argv, commit: commit ?? null, pull: { repo: pr.repo, number: pr.number },
-      // The session it was sent to, when one is still there: it drafts from what it knows.
-      session: sent[`thread-${th.id}`] ? agents().find((a) => a.space === space.id && a.program?.key === "claude")?.address ?? null : null,
-      thread: { id: th.id, path: th.path, line: th.line, comments: th.comments.map((c) => ({ author: c.author, body: c.body })) } } } }));
+    props: { respond: { folder: on.folder, argv: view.argv, pull: { repo: pr.repo, number: pr.number }, ...replyTo(th, commit) } } }));
 
   // One comment as a card: who said it in a strip of its own (a mark in the
   // author's color, "you" on the person's own, "author" on the pull's), then what was said.
@@ -404,14 +407,14 @@ export function renderPanel(view, cx) {
   const thread = (th, at = null) => {
     const id = `thread-${th.id}`, isOpen = open[id] ?? false, first = th.comments[0];
     const commit = at?.commit?.hash, pushed = at?.stage === "fixed", working = at?.stage === "working";
-    const state = pushed ? `pushed in ${commit}` : working ? (commit ? `committed in ${commit}` : sent[id]?.mode === "discuss" ? "discussing" : "fixing") : at?.reopened ? "new comment since the fix" : null;
+    const state = pushed ? `pushed in ${commit}${at.answered ? ", replied" : ""}` : working ? (commit ? `committed in ${commit}` : sent[id]?.mode === "discuss" ? "discussing" : "fixing") : th.revived ? "new comment since it was resolved" : at?.reopened ? "new comment since the fix" : null;
     const where = `${th.path.split("/").at(-1)}${th.line ? `:${th.line}` : ""}`;
     return fold(id, isOpen, v_flex().flex_1().min_w(0).py(4)
       .child(h_flex().gap(6).items_center()
         .child(div().min_w(0).truncate().text_size(12).text_color(th.resolved ? t.muted : t.foreground).tooltip(th.path).child(where))
         .when(th.outdated, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("outdated")))
-        .when(Boolean(state), (el) => el.child(div().flex_none().text_size(10.5).text_color(at?.reopened ? t.blocked : commit ? t.ansi2 : t.ansi3)
-          .tooltip(pushed ? "Pushed. Resolve the thread on GitHub when the reviewer agrees." : at?.reopened ? "Someone answered after your fix was committed" : commit ? "Committed here, not pushed yet" : "With the space's session").child(state)))
+        .when(Boolean(state), (el) => el.child(div().flex_none().text_size(10.5).text_color(at?.reopened || th.revived ? t.blocked : commit ? t.ansi2 : t.ansi3)
+          .tooltip(pushed ? "Pushed. Resolve the thread on GitHub when the reviewer agrees." : th.revived ? "Someone wrote on it after it was resolved on GitHub" : at?.reopened ? "Someone answered after your fix was committed" : commit ? "Committed here, not pushed yet" : "With the space's session").child(state)))
         .child(div().flex_1())
         .when(th.comments.length > 1, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(th.comments.length))))
         .when(mine && !th.resolved && !pushed, (el) => el.child(working ? workButtons(th, id, commit) : fixButton(`fix-${id}`, { thread: th })))
@@ -426,12 +429,16 @@ export function renderPanel(view, cx) {
   };
 
   const failing = pr.checks.filter((c) => c.state === "failure").length, running = pr.checks.filter((c) => c.state === "pending").length;
-  const open_ = pr.threads.filter((th) => !th.resolved), resolved = pr.threads.filter((th) => th.resolved);
+  // A resolved thread someone wrote on afterwards counts as unresolved again (see revived).
+  const back = new Set(mine ? pr.threads.filter((th) => revived(th, { commit: tree.commits[th.comments[0].url], login: pr.login })).map((th) => th.id) : []);
+  const open_ = pr.threads.filter((th) => !th.resolved || back.has(th.id)).map((th) => (back.has(th.id) ? { ...th, resolved: false, revived: true } : th));
+  const resolved = pr.threads.filter((th) => th.resolved && !back.has(th.id));
   // Each unresolved thread stands somewhere (see stageOf); on another's pull they are all just unresolved.
   const stage = new Map(open_.map((th) => [th.id, mine ? stageOf(th, { sent: sent[`thread-${th.id}`], commit: tree.commits[th.comments[0].url], unpushed: tree.unpushed, login: pr.login })
     : { stage: "unresolved", commit: null, reopened: false }]));
   const staged = (name) => open_.filter((th) => stage.get(th.id).stage === name);
   const working = staged("working"), fixed = staged("fixed"), had = ranks()[on.key];
+  const unanswered = fixed.filter((th) => !stage.get(th.id).answered);
   const unresolved = orderThreads(staged("unresolved"), had?.order);
   const link = (id, text, action) => div().id(id).flex_none().text_color(t.accent).cursor_pointer().on_click((_e, cx) => action(cx)).child(text);
   const order = !mine || unresolved.length < 2 ? null : h_flex().px(8).pb(3).gap(6).items_center().text_size(11).text_color(t.dim)
@@ -446,7 +453,10 @@ export function renderPanel(view, cx) {
     .child(section(`unresolved-${pr.number}`, "Unresolved", unresolved.length, unresolved.length ? t.blocked : null, true,
       () => (unresolved.length ? [order, ...unresolved.map((th) => thread(th, stage.get(th.id)))].filter(Boolean) : [note(working.length || fixed.length ? "Nothing left to start on." : "No unresolved review threads.")])))
     // Pushed and waiting for the reviewer: a new comment of theirs brings one back to Unresolved.
-    .when(fixed.length > 0, (el) => el.child(section(`fixed-${pr.number}`, "Fixed, unresolved", fixed.length, t.ansi2, false, () => fixed.map((th) => thread(th, stage.get(th.id))))))
+    .when(fixed.length > 0, (el) => el.child(section(`fixed-${pr.number}`, "Fixed, unresolved", fixed.length, t.ansi2, false, () => fixed.map((th) => thread(th, stage.get(th.id))),
+      // Every fixed thread the person has not replied on since its fix, in one dialog: read, edit, send.
+      unanswered.length ? small("respond-all", `Reply to all ${unanswered.length}`, "Claude drafts a reply for each fixed thread you haven't answered; you read and edit them, then send", true, () => openOverlay({ mod: "review", kind: "dialog", width: 720, height: 620,
+        props: { respondAll: { folder: on.folder, argv: view.argv, pull: { repo: pr.repo, number: pr.number }, items: unanswered.map((th) => replyTo(th, stage.get(th.id).commit.hash)) } } })) : null)))
     .when(resolved.length > 0, (el) => el.child(section(`resolved-${pr.number}`, "Resolved", resolved.length, null, false, () => resolved.map((th) => thread(th)))))
     .when(pr.reviews.length > 0, (el) => el.child(section(`reviews-${pr.number}`, "Reviews", pr.reviews.length, null, false, () => pr.reviews.map((r, i) => div().px(8).py(3).child(said(`md-review-${pr.number}-${i}`, r,
       div().flex_none().text_color(r.state === "APPROVED" ? t.ansi2 : r.state === "CHANGES_REQUESTED" ? t.blocked : t.dim).child(r.state.toLowerCase().replace(/_/g, " "))))))));
