@@ -529,3 +529,12 @@ export function snippetOf(text, line, before = 3, after = 8) {
   const from = Math.max(1, target - before), to = Math.min(lines.length, target + after);
   return lines.slice(from - 1, to).map((raw, i) => ({ number: from + i, text: markLine(raw).text, at: line !== null && from + i === target }));
 }
+
+// How a comment's author is shown: the name without a bot's "[bot]", its
+// initial, and a steady number to color it by, the same for a login everywhere.
+export function authorMark(login) {
+  const bot = /\[bot\]$/i.test(login), name = login.replace(/\[bot\]$/i, "") || "ghost";
+  let hue = 0;
+  for (const ch of name.toLowerCase()) hue = (hue * 31 + ch.codePointAt(0)) >>> 0;
+  return { name, bot, initial: [...name][0].toUpperCase(), hue };
+}

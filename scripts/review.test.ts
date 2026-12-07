@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { stageOf, commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
+import { authorMark, stageOf, commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
 import { hunkSyntax, pieces, syntaxTokens, contextPrompt, parseContext, snippetOf, commentRow, diffLines, localFiles, localPrompt, hunkRows, markLine, structureOf } from "../defaults/mods/review/shape.js";
 
 const node = (over: Record<string, unknown> = {}) => ({
@@ -286,4 +286,10 @@ test("diff rows carry their syntax, from each side's file or from the hunk's own
   expect(colored.new[3]).toEqual([]);
   expect(hunkRows(hunk, null, colored)[3]).toEqual({ kind: "+", text: "let b;", tokens: [[0, 3, "keyword"]] });
   expect(hunkSyntax(hunk, () => null)).toEqual({ old: null, new: null });
+});
+
+test("a comment's author is shown by name, initial and a steady color number", () => {
+  expect(authorMark("ana")).toEqual({ name: "ana", bot: false, initial: "A", hue: authorMark("Ana").hue });
+  expect(authorMark("coderabbitai[bot]")).toMatchObject({ name: "coderabbitai", bot: true, initial: "C" });
+  expect(authorMark("ana").hue).not.toBe(authorMark("bo").hue);
 });

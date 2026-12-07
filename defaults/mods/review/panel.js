@@ -5,7 +5,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { spaces, panes, agents, layout, hc, exec, run, openOverlay, theme, shared, setShared, window, notify, knownAgents, checking, settings } from "herdr";
 import { pull as readPull, jobLog } from "./github.js";
-import { hunkSyntax, pieces, commitsOf, fixPrompt, hunkRows, orderThreads, parseRank, rankPrompt, stageOf, structureOf, TRAILER } from "./shape.js";
+import { authorMark, hunkSyntax, pieces, commitsOf, fixPrompt, hunkRows, orderThreads, parseRank, rankPrompt, stageOf, structureOf, TRAILER } from "./shape.js";
 import { ask } from "./ask.js";
 import { sessionIn } from "./agent.js";
 import { agentChoice, startAgent } from "./agent-ui.js";
@@ -381,6 +381,25 @@ export function renderPanel(view, cx) {
       session: sent[`thread-${th.id}`] ? agents().find((a) => a.space === space.id && a.program?.key === "claude")?.address ?? null : null,
       thread: { id: th.id, path: th.path, line: th.line, comments: th.comments.map((c) => ({ author: c.author, body: c.body })) } } } }));
 
+  // One comment as a card: who said it in a strip of its own (a mark in the
+  // author's color, "you" on the person's own, "author" on the pull's), then what was said.
+  const said = (key, c, extra = null) => {
+    const who = authorMark(c.author), same = (login) => Boolean(login) && c.author.toLowerCase() === login.toLowerCase();
+    const you = same(pr.login), color = you ? t.accent : [t.ansi1, t.ansi2, t.ansi3, t.ansi4, t.ansi5, t.ansi6][who.hue % 6];
+    const tag = (text) => div().flex_none().px(5).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.dim).child(text);
+    return v_flex().rounded(8).border_1().border_color(you ? t.accent : t.border).overflow_hidden()
+      .child(h_flex().h(26).flex_none().px(8).gap(6).items_center().bg(t.raised).text_size(11)
+        .child(h_flex().size(16).flex_none().rounded_full().bg(color).items_center().justify_center().text_size(10).font_semibold().text_color(t.background).child(who.initial))
+        .child(div().min_w(0).truncate().font_medium().text_color(t.foreground).child(who.name))
+        .when(you, (el) => el.child(tag("you")))
+        .when(!you && same(pr.author), (el) => el.child(tag("author")))
+        .when(who.bot, (el) => el.child(tag("bot")))
+        .when(Boolean(extra), (el) => el.child(extra))
+        .child(div().flex_1())
+        .child(div().flex_none().text_color(t.dim).child(ago(c.at))))
+      .when(Boolean(c.body.trim()), (el) => el.child(div().px(10).py(7).text_size(12.5).child(TextView.markdown(key, c.body).raw_html(false).selectable(true))));
+  };
+
   // `at`: where the thread stands (see stageOf), which decides its section, its mark and its buttons.
   const thread = (th, at = null) => {
     const id = `thread-${th.id}`, isOpen = open[id] ?? false, first = th.comments[0];
@@ -399,9 +418,10 @@ export function renderPanel(view, cx) {
         .when(pushed, (el) => el.child(respond(th, id, commit))))
       .when(Boolean(th.why) && !working, (el) => el.child(div().text_size(11).text_color(t.accent).truncate().tooltip(th.why).child(th.why)))
       .when(!isOpen, (el) => el.child(div().truncate().text_size(11.5).text_color(t.dim).child(`${first.author}: ${first.body.replace(/[*`_>#]+/g, "").replace(/\s+/g, " ").trim().slice(0, 200)}`))),
-    () => v_flex().pl(26).pr(10).pb(8).gap(8).when(Boolean(th.hunk), (el) => el.child(hunkView(th, id))).children(th.comments.map((c, i) => v_flex().gap(2)
-      .child(h_flex().gap(6).text_size(11).child(div().font_medium().text_color(t.foreground).child(c.author)).child(div().text_color(t.dim).child(ago(c.at))))
-      .child(div().text_size(12.5).child(TextView.markdown(`md-${id}-${i}`, c.body).raw_html(false).selectable(true)))))
+    // The comment that opened the thread, then its replies along a rail under it.
+    () => v_flex().pl(26).pr(10).pb(8).gap(8).when(Boolean(th.hunk), (el) => el.child(hunkView(th, id))).child(said(`md-${id}-0`, first))
+      .when(th.comments.length > 1, (el) => el.child(v_flex().ml(8).pl(10).gap(6).border_l(1.5).border_color(t.border)
+        .children(th.comments.slice(1).map((c, i) => said(`md-${id}-${i + 1}`, c)))))
       .when(!th.resolved && !pushed, (el) => el.child(h_flex().child(respond(th, `${id}-open`, commit)))));
   };
 
@@ -428,11 +448,7 @@ export function renderPanel(view, cx) {
     // Pushed and waiting for the reviewer: a new comment of theirs brings one back to Unresolved.
     .when(fixed.length > 0, (el) => el.child(section(`fixed-${pr.number}`, "Fixed, unresolved", fixed.length, t.ansi2, false, () => fixed.map((th) => thread(th, stage.get(th.id))))))
     .when(resolved.length > 0, (el) => el.child(section(`resolved-${pr.number}`, "Resolved", resolved.length, null, false, () => resolved.map((th) => thread(th)))))
-    .when(pr.reviews.length > 0, (el) => el.child(section(`reviews-${pr.number}`, "Reviews", pr.reviews.length, null, false, () => pr.reviews.map((r, i) => v_flex().px(8).py(5).gap(2)
-      .child(h_flex().gap(6).text_size(11)
-        .child(div().font_medium().text_color(t.foreground).child(r.author))
-        .child(div().text_color(r.state === "APPROVED" ? t.ansi2 : r.state === "CHANGES_REQUESTED" ? t.blocked : t.dim).child(r.state.toLowerCase().replace(/_/g, " ")))
-        .child(div().text_color(t.dim).child(ago(r.at))))
-      .when(Boolean(r.body.trim()), (el) => el.child(div().text_size(12.5).child(TextView.markdown(`md-review-${pr.number}-${i}`, r.body).raw_html(false).selectable(true))))))));
+    .when(pr.reviews.length > 0, (el) => el.child(section(`reviews-${pr.number}`, "Reviews", pr.reviews.length, null, false, () => pr.reviews.map((r, i) => div().px(8).py(3).child(said(`md-review-${pr.number}-${i}`, r,
+      div().flex_none().text_color(r.state === "APPROVED" ? t.ansi2 : r.state === "CHANGES_REQUESTED" ? t.blocked : t.dim).child(r.state.toLowerCase().replace(/_/g, " "))))))));
   return frame(head(tools), summary, body);
 }

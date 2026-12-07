@@ -53,6 +53,7 @@ const details: Record<string, Record<string, unknown>> = {
       { id: "T1", isResolved: false, isOutdated: false, path: "src/frob/nicator.rs", line: 42, comments: { nodes: [
         comment("reviewbot", "<!-- bot:v1 -->\n<picture><img src=\"https://example.com/major.svg\" width=\"16\" alt=\"\"></picture> Major · Correctness\nThis still reads one past the end when `len == 0`.\n\n```rust\nfor i in 0..=len {\n```\n\nShould be `0..len`.\n<!-- ai-agent-prompt:start -->\n<details>\n<summary>Prompt to fix issue</summary>\nVerify the finding, then use `0..len`.\n</details>\n<!-- ai-agent-prompt:end -->\n<!-- fingerprint -->", "@@ -40,3 +40,3 @@\n fn frob(len: usize) {\n-    for i in 0..len + 1 {\n+    for i in 0..=len {"),
         comment("gabi", "Good catch, will fix."),
+        comment("ana", "Also add a test for the empty case, please."),
       ] } },
       { id: "T2", isResolved: false, isOutdated: true, path: "README.md", line: null, originalLine: 7, comments: { nodes: [comment("bo", "Mention the new flag here?", "@@ -5,3 +5,3 @@\n-old\n+new")] } },
       { id: "T3", isResolved: true, isOutdated: false, path: "src/lib.rs", line: 3, comments: { nodes: [comment("ana", "nit: unused import", "@@ -1,3 +1,3 @@")] } },
