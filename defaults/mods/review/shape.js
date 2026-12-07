@@ -257,15 +257,6 @@ function lastSaid(thread, login, mine) {
   return Math.max(0, ...thread.comments.filter((c) => (c.author.toLowerCase() === me) === mine).map((c) => Date.parse(c.at) || 0));
 }
 
-// A thread resolved on GitHub that someone else wrote on after the person's
-// last word there (their reply, or the commit naming it): it stands as
-// unresolved again. Without either there is nothing to tell a late comment by.
-export function revived(thread, { commit, login }) {
-  if (!thread.resolved) return false;
-  const mine = Math.max(lastSaid(thread, login, true), commit?.at ?? 0);
-  return mine > 0 && lastSaid(thread, login, false) > mine;
-}
-
 // What goes to the checkout's agent about a review thread or a failing check.
 // `mode` "discuss": it is put before the agent, which explains and proposes
 // and changes nothing until told; "fix": the agent resolves it by itself.

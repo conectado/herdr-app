@@ -5,7 +5,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { spaces, panes, agents, layout, hc, exec, run, openOverlay, theme, shared, setShared, window, notify, knownAgents, checking, settings } from "herdr";
 import { pull as readPull, jobLog } from "./github.js";
-import { authorMark, hunkSyntax, pieces, commitsOf, fixPrompt, hunkRows, orderThreads, parseRank, rankPrompt, revived, stageOf, structureOf, TRAILER } from "./shape.js";
+import { authorMark, hunkSyntax, pieces, commitsOf, fixPrompt, hunkRows, orderThreads, parseRank, rankPrompt, stageOf, structureOf, TRAILER } from "./shape.js";
 import { ask } from "./ask.js";
 import { sessionIn } from "./agent.js";
 import { agentChoice, startAgent } from "./agent-ui.js";
@@ -407,14 +407,14 @@ export function renderPanel(view, cx) {
   const thread = (th, at = null) => {
     const id = `thread-${th.id}`, isOpen = open[id] ?? false, first = th.comments[0];
     const commit = at?.commit?.hash, pushed = at?.stage === "fixed", working = at?.stage === "working";
-    const state = pushed ? `pushed in ${commit}${at.answered ? ", replied" : ""}` : working ? (commit ? `committed in ${commit}` : sent[id]?.mode === "discuss" ? "discussing" : "fixing") : th.revived ? "new comment since it was resolved" : at?.reopened ? "new comment since the fix" : null;
+    const state = pushed ? `pushed in ${commit}${at.answered ? ", replied" : ""}` : working ? (commit ? `committed in ${commit}` : sent[id]?.mode === "discuss" ? "discussing" : "fixing") : at?.reopened ? "new comment since the fix" : null;
     const where = `${th.path.split("/").at(-1)}${th.line ? `:${th.line}` : ""}`;
     return fold(id, isOpen, v_flex().flex_1().min_w(0).py(4)
       .child(h_flex().gap(6).items_center()
         .child(div().min_w(0).truncate().text_size(12).text_color(th.resolved ? t.muted : t.foreground).tooltip(th.path).child(where))
         .when(th.outdated, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("outdated")))
-        .when(Boolean(state), (el) => el.child(div().flex_none().text_size(10.5).text_color(at?.reopened || th.revived ? t.blocked : commit ? t.ansi2 : t.ansi3)
-          .tooltip(pushed ? "Pushed. Resolve the thread on GitHub when the reviewer agrees." : th.revived ? "Someone wrote on it after it was resolved on GitHub" : at?.reopened ? "Someone answered after your fix was committed" : commit ? "Committed here, not pushed yet" : "With the space's session").child(state)))
+        .when(Boolean(state), (el) => el.child(div().flex_none().text_size(10.5).text_color(at?.reopened ? t.blocked : commit ? t.ansi2 : t.ansi3)
+          .tooltip(pushed ? "Pushed. Resolve the thread on GitHub when the reviewer agrees." : at?.reopened ? "Someone answered after your fix was committed" : commit ? "Committed here, not pushed yet" : "With the space's session").child(state)))
         .child(div().flex_1())
         .when(th.comments.length > 1, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(String(th.comments.length))))
         .when(mine && !th.resolved && !pushed, (el) => el.child(working ? workButtons(th, id, commit) : fixButton(`fix-${id}`, { thread: th })))
@@ -429,10 +429,7 @@ export function renderPanel(view, cx) {
   };
 
   const failing = pr.checks.filter((c) => c.state === "failure").length, running = pr.checks.filter((c) => c.state === "pending").length;
-  // A resolved thread someone wrote on afterwards counts as unresolved again (see revived).
-  const back = new Set(mine ? pr.threads.filter((th) => revived(th, { commit: tree.commits[th.comments[0].url], login: pr.login })).map((th) => th.id) : []);
-  const open_ = pr.threads.filter((th) => !th.resolved || back.has(th.id)).map((th) => (back.has(th.id) ? { ...th, resolved: false, revived: true } : th));
-  const resolved = pr.threads.filter((th) => th.resolved && !back.has(th.id));
+  const open_ = pr.threads.filter((th) => !th.resolved), resolved = pr.threads.filter((th) => th.resolved);
   // Each unresolved thread stands somewhere (see stageOf); on another's pull they are all just unresolved.
   const stage = new Map(open_.map((th) => [th.id, mine ? stageOf(th, { sent: sent[`thread-${th.id}`], commit: tree.commits[th.comments[0].url], unpushed: tree.unpushed, login: pr.login })
     : { stage: "unresolved", commit: null, reopened: false }]));

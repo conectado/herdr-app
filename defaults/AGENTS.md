@@ -326,9 +326,8 @@ otherwise, or when the session isn't found, by a separate read-only run); Send p
 unresolved section, does it for every fixed thread the person has not
 replied on since its fix: one dialog with a drafted reply per thread, each
 to read, edit or leave out, and one Send for the rest; a replied thread
-shows `replied`. A thread resolved on GitHub that someone else writes
-on after the person's last reply or fix commit is listed under Unresolved
-again. Those replies are the only thing
+shows `replied`. A thread resolved on GitHub stays under Resolved
+whatever is written on it afterwards. Those replies are the only thing
 Herdr writes to GitHub, and it needs a token with Pull requests: Read and
 write; a read-only token is refused with a message saying so. The checkout is
 looked at every few seconds while the panel shows, and GitHub is asked

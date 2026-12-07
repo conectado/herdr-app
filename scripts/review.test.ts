@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { authorMark, revived, stageOf, commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
+import { authorMark, stageOf, commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
 import { hunkSyntax, pieces, syntaxTokens, contextPrompt, parseContext, snippetOf, commentRow, diffLines, localFiles, localPrompt, hunkRows, markLine, structureOf } from "../defaults/mods/review/shape.js";
 
 const node = (over: Record<string, unknown> = {}) => ({
@@ -301,14 +301,4 @@ test("a fixed thread is answered once the person replied after the fix", () => {
   expect(stageOf(th, { login: "gabi", commit })).toEqual({ stage: "fixed", commit, reopened: false, answered: false });
   th.comments.push({ author: "Gabi", at: "2026-12-01T12:00:00Z" });
   expect(stageOf(th, { login: "gabi", commit }).answered).toBe(true);
-});
-
-test("a resolved thread someone wrote on after the person's last word is unresolved again", () => {
-  const at = (s: string) => Date.parse(s);
-  const th = (resolved: boolean, ...comments: [string, string][]) => ({ resolved, comments: comments.map(([author, t]) => ({ author, at: `2026-12-01T${t}:00Z` })) });
-  expect(revived(th(true, ["ana", "10:00"], ["gabi", "11:00"], ["ana", "12:00"]), { login: "gabi" })).toBe(true);
-  expect(revived(th(true, ["ana", "10:00"], ["gabi", "11:00"]), { login: "gabi" })).toBe(false);
-  expect(revived(th(true, ["ana", "10:00"], ["ana", "12:00"]), { login: "gabi", commit: { hash: "a", at: at("2026-12-01T11:00:00Z") } })).toBe(true);
-  expect(revived(th(true, ["ana", "10:00"], ["ana", "12:00"]), { login: "gabi" })).toBe(false);
-  expect(revived(th(false, ["ana", "10:00"], ["gabi", "11:00"], ["ana", "12:00"]), { login: "gabi" })).toBe(false);
 });
