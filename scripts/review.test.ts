@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { authorMark, stageOf, commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
+import { authorMark, checkWorking, stageOf, commitMessage, orderThreads, parseRank, rankPrompt, cleanBody, commitsOf, checksOfJobs, logExcerpt, checksOfRuns, fixPrompt, shapeDetail, ciOf, expiring, expiryOf, mergeLists, ownersOf, pickPull, pullKey, pullsFor, remotesOf, repoOf, shapeLists, shapePull, tokensOf } from "../defaults/mods/review/shape.js";
 import { hunkSyntax, pieces, syntaxTokens, contextPrompt, parseContext, snippetOf, commentRow, diffLines, localFiles, localPrompt, hunkRows, markLine, structureOf } from "../defaults/mods/review/shape.js";
 
 const node = (over: Record<string, unknown> = {}) => ({
@@ -301,4 +301,13 @@ test("a fixed thread is answered once the person replied after the fix", () => {
   expect(stageOf(th, { login: "gabi", commit })).toEqual({ stage: "fixed", commit, reopened: false, answered: false });
   th.comments.push({ author: "Gabi", at: "2026-12-01T12:00:00Z" });
   expect(stageOf(th, { login: "gabi", commit }).answered).toBe(true);
+});
+
+test("a failing check is worked on while the commit it was sent for is the pull's head", () => {
+  const sent = { mode: "fix", at: 1, sha: "abc" };
+  expect(checkWorking({ state: "failure" }, sent, "abc")).toBe(true);
+  expect(checkWorking({ state: "failure" }, sent, "def")).toBe(false);
+  expect(checkWorking({ state: "success" }, sent, "abc")).toBe(false);
+  expect(checkWorking({ state: "failure" }, undefined, "abc")).toBe(false);
+  expect(checkWorking({ state: "failure" }, { mode: "fix", at: 1, sha: null }, null)).toBe(false);
 });

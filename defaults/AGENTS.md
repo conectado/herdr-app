@@ -306,7 +306,9 @@ sections. Unresolved: nothing done since the last thing someone else said.
 Working on, at the top: sent either way (its × puts it back), or fixed in
 a commit no remote has yet. Fixed, unresolved: a pushed commit names it and
 nobody has answered since; a reviewer's later comment brings it back to
-Unresolved, marked `new comment since the fix`. There, Commit fix opens a
+Unresolved, marked `new comment since the fix`. A failing check sent
+either way stands under Working on too (its × puts it back under Checks),
+until the pull's head commit changes and the checks run again. There, Commit fix opens a
 dialog listing the checkout's uncommitted files with a message Claude
 drafts and the person edits; accepting runs `git add -A` and a plain
 `git commit` (the person's own name, no co-author), the message ending

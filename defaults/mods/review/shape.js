@@ -544,3 +544,8 @@ export function authorMark(login) {
   for (const ch of name.toLowerCase()) hue = (hue * 31 + ch.codePointAt(0)) >>> 0;
   return { name, bot, initial: [...name][0].toUpperCase(), hue };
 }
+
+// A failing check is being worked on once it was put before the session
+// (`sent`: { mode, at, sha }) for the commit that is still the pull's head:
+// a new head runs the checks again, and a failure there is a new one.
+export const checkWorking = (check, sent, sha) => check.state === "failure" && Boolean(sent) && Boolean(sha) && sent.sha === sha;

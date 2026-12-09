@@ -5,7 +5,7 @@ import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { spaces, panes, agents, layout, hc, exec, run, openOverlay, theme, shared, setShared, window, notify, knownAgents, checking, settings } from "herdr";
 import { pull as readPull, jobLog } from "./github.js";
-import { authorMark, hunkSyntax, pieces, commitsOf, fixPrompt, hunkRows, orderThreads, parseRank, rankPrompt, stageOf, structureOf, TRAILER } from "./shape.js";
+import { authorMark, checkWorking, hunkSyntax, pieces, commitsOf, fixPrompt, hunkRows, orderThreads, parseRank, rankPrompt, stageOf, structureOf, TRAILER } from "./shape.js";
 import { ask } from "./ask.js";
 import { sessionIn } from "./agent.js";
 import { agentChoice, startAgent } from "./agent-ui.js";
@@ -213,6 +213,8 @@ function fix(view, space, item, mode, cx) {
     const log = item.check?.job ? (await readLog(view, item.check, cx)).text : null;
     const text = fixPrompt(pull, { ...item, log }, mode);
     if (item.thread) localStorage.setItem("sent", JSON.stringify({ ...sentItems(), [`thread-${item.thread.id}`]: { mode, at: Date.now() } }));
+    else localStorage.setItem("sent", JSON.stringify({ ...sentItems(), [checkKey(pull, item.check)]: { mode, at: Date.now(), sha: pull.sha } }));
+    cx.notify();
     const chosen = (await agentChoice()).chosen, agent = sessionIn(space.id, chosen, agents(), panes(), spaces());
     if (!agent) {
       notify({ title: mode === "discuss" ? "Started a session on it" : "Started a session to fix it", body: what });
@@ -229,6 +231,8 @@ function fix(view, space, item, mode, cx) {
 }
 
 const STATE = { success: "ansi2", failure: "ansi1", pending: "ansi3" };
+// Where a check put before the session is remembered among the sent items.
+const checkKey = (pull, check) => `check-${pull.repo}#${pull.number}-${check.id}`;
 
 export function renderPanel(view, cx) {
   const t = theme(), open = folds(), sent = sentItems();
@@ -338,12 +342,20 @@ export function renderPanel(view, cx) {
       .when(Boolean(structure), (el) => el.child(div().flex_none().text_size(10).child(`difftastic · ${structure.language}`))))
     .children(hunkRows(th.hunk, structure, syntax).slice(-9).map(hunkLine)); };
 
+  // A failing check that was sent to the session stands under Working on, as a thread does.
+  const inWork = (c) => mine && checkWorking(c, sent[checkKey(pr, c)], pr.sha);
   const check = (c) => {
     const id = `check-${pr.number}-${c.id}`, isOpen = open[id] ?? false, failed = c.state === "failure" && Boolean(c.job), log = failed ? view.logs[c.job] : null;
     return fold(id, isOpen, h_flex().flex_1().min_w(0).gap(7).items_center()
       .child(div().size(6).rounded(3).flex_none().bg(t[STATE[c.state]]))
       .child(div().flex_1().min_w(0).truncate().text_color(c.state === "success" ? t.muted : t.foreground).tooltip(c.name).child(c.name))
-      .when(mine && c.state === "failure", (el) => el.child(fixButton(`fix-${id}`, { check: c }))),
+      .when(inWork(c), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.ansi3).tooltip("With the space's session, for the commit the pull is on now").child(sent[checkKey(pr, c)].mode === "discuss" ? "discussing" : "fixing"))
+        .child(small(`${id}-back`, "×", "Not working on this one: back to Checks", false, (cx) => {
+          const { [checkKey(pr, c)]: _gone, ...rest } = sentItems();
+          localStorage.setItem("sent", JSON.stringify(rest));
+          cx.notify();
+        })))
+      .when(mine && c.state === "failure" && !inWork(c), (el) => el.child(fixButton(`fix-${id}`, { check: c }))),
     () => v_flex().pl(26).pr(10).pb(6).gap(4).text_size(12).text_color(t.muted)
       .child(div().child(c.summary || (c.state === "success" ? "Passed." : c.state === "pending" ? "Still running, or waiting." : "Failed.")))
       .when(failed && !log, (el) => el.child(div().id(`log-ask-${id}`).text_color(t.accent).cursor_pointer().on_click((_e, cx) => { readLog(view, c, cx); }).child("Show the end of its log")))
@@ -428,7 +440,8 @@ export function renderPanel(view, cx) {
       .when(!th.resolved && !pushed, (el) => el.child(h_flex().child(respond(th, `${id}-open`, commit)))));
   };
 
-  const failing = pr.checks.filter((c) => c.state === "failure").length, running = pr.checks.filter((c) => c.state === "pending").length;
+  const busy = pr.checks.filter(inWork), idle = pr.checks.filter((c) => !inWork(c));
+  const failing = idle.filter((c) => c.state === "failure").length, running = pr.checks.filter((c) => c.state === "pending").length;
   const open_ = pr.threads.filter((th) => !th.resolved), resolved = pr.threads.filter((th) => th.resolved);
   // Each unresolved thread stands somewhere (see stageOf); on another's pull they are all just unresolved.
   const stage = new Map(open_.map((th) => [th.id, mine ? stageOf(th, { sent: sent[`thread-${th.id}`], commit: tree.commits[th.comments[0].url], unpushed: tree.unpushed, login: pr.login })
@@ -444,9 +457,9 @@ export function renderPanel(view, cx) {
     .when(view.ranking !== on.key && !view.rankError && Boolean(had), (el) => el.child(div().flex_1().min_w(0).truncate().child("In the order Claude would take them")).child(link("rank-again", "Reorder", (cx) => rank(view, on, cx, true))))
     .when(view.ranking !== on.key && !view.rankError && !had, (el) => el.child(link("rank-again", "Ask Claude which to take first", (cx) => rank(view, on, cx, true))));
   const body = v_flex().id("review-body").flex_1().min_h(0).px(6).pb(10).gap(2).overflow_y_scrollbar()
-    .when(working.length > 0, (el) => el.child(section(`working-${pr.number}`, "Working on", working.length, t.ansi3, true, () => working.map((th) => thread(th, stage.get(th.id))))))
-    .child(section(`checks-${pr.number}`, "Checks", failing ? `${failing} failing` : running ? `${running} running` : pr.checks.length ? "passing" : "none",
-      failing ? t.blocked : running ? t.ansi3 : null, failing > 0, () => (pr.checks.length ? pr.checks.map(check) : [note("No checks reported for the last commit.")])))
+    .when(working.length + busy.length > 0, (el) => el.child(section(`working-${pr.number}`, "Working on", working.length + busy.length, t.ansi3, true, () => [...busy.map(check), ...working.map((th) => thread(th, stage.get(th.id)))])))
+    .child(section(`checks-${pr.number}`, "Checks", failing ? `${failing} failing` : running ? `${running} running` : busy.length ? `${busy.length} being worked on` : pr.checks.length ? "passing" : "none",
+      failing ? t.blocked : running || busy.length ? t.ansi3 : null, failing > 0, () => (idle.length ? idle.map(check) : [note(pr.checks.length ? "The failing ones are under Working on." : "No checks reported for the last commit.")])))
     .child(section(`unresolved-${pr.number}`, "Unresolved", unresolved.length, unresolved.length ? t.blocked : null, true,
       () => (unresolved.length ? [order, ...unresolved.map((th) => thread(th, stage.get(th.id)))].filter(Boolean) : [note(working.length || fixed.length ? "Nothing left to start on." : "No unresolved review threads.")])))
     // Pushed and waiting for the reviewer: a new comment of theirs brings one back to Unresolved.
