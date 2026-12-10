@@ -1,9 +1,10 @@
 // The dialog that commits a review thread's fix: props { commit: { folder,
-// argv, pull: { repo, number, title }, thread: { id, path, line, url, comments } } }.
+// argv, pull: { repo, number, title }, thread: { id, path, line, url, comments } } },
+// or a failing check's, with check: { name, url } in the thread's place.
 // It shows what the checkout has uncommitted, drafts a message with Claude
 // (the person edits it, or writes their own while it drafts), and commits
 // everything with plain `git commit`: the person's own name, no co-author.
-// The trailer naming the thread is added below the message.
+// The trailer naming the thread is added below the message (a check's fix has none).
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
 import { exec, theme, props, setShared, closeOverlay, notify, checking, settings } from "herdr";
@@ -14,7 +15,7 @@ import { inCheckout } from "./git.js";
 const COMMITTED = "review.committed";
 
 export function initCommit(view, cx) {
-  const { folder, argv, pull, thread } = props().commit;
+  const { folder, argv, pull, thread, check } = props().commit;
   view.files = null;
   view.typed = false;
   view.message = TextareaState.new({ value: "", placeholder: "Commit message", rows: 6 });
@@ -32,7 +33,7 @@ export function initCommit(view, cx) {
   view.drafting = true;
   cx.spawn(async (cx) => {
     try {
-      const draft = (await ask(argv, folder, messagePrompt(pull, thread))).trim().replace(/^```\w*\n?|\n?```$/g, "").trim();
+      const draft = (await ask(argv, folder, messagePrompt(pull, thread, check))).trim().replace(/^```\w*\n?|\n?```$/g, "").trim();
       // What the person wrote meanwhile stays.
       if (!view.message.value().trim()) { view.message.set_value(draft); view.typed = false; }
     } catch (e) {
@@ -44,7 +45,7 @@ export function initCommit(view, cx) {
 }
 
 function commit(view, cx) {
-  const { folder, thread } = props().commit, message = commitMessage(view.message.value(), thread.url);
+  const { folder, thread } = props().commit, message = commitMessage(view.message.value(), thread?.url);
   if (!message) { view.problem = "Write a message first."; cx.notify(); return; }
   if (view.busy) return;
   view.busy = true;
@@ -69,7 +70,7 @@ function commit(view, cx) {
 }
 
 export function renderCommit(view) {
-  const t = theme(), { pull, thread } = props().commit, overlay = props().overlay;
+  const t = theme(), { pull, thread, check } = props().commit, overlay = props().overlay;
   const button = (id, text, primary, action) => h_flex().id(id).h(32).px(14).flex_none().items_center().rounded(8)
     .border_1().border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised)
     .text_color(primary ? t.solid_foreground : t.foreground).text_size(12.5).font_medium().cursor_pointer()
@@ -80,7 +81,7 @@ export function renderCommit(view) {
     .size_full().p(18).gap(8).bg(t.popover).text_color(t.foreground)
     .child(h_flex().items_center().child(div().flex_1().min_w(0).truncate().text_size(15).font_semibold().child("Commit the fix"))
       .child(div().text_size(11).text_color(t.dim).child("Esc")))
-    .child(div().text_size(11.5).text_color(t.dim).truncate().child(`${pull.repo}#${pull.number} · ${thread.path}${thread.line ? `:${thread.line}` : ""}`))
+    .child(div().text_size(11.5).text_color(t.dim).truncate().child(`${pull.repo}#${pull.number} · ${thread ? `${thread.path}${thread.line ? `:${thread.line}` : ""}` : check.name}`))
     .child(v_flex().id("commit-files").flex_none().max_h(120).px(8).py(5).rounded(7).bg(t.background).border_1().border_color(t.border).overflow_y_scrollbar()
       .font_family(mono).text_size(11).text_color(t.muted)
       .children(view.files === null ? [div().child("Reading the checkout…")] : view.files.length ? view.files.map((line) => div().whitespace_nowrap().child(line))
@@ -88,7 +89,7 @@ export function renderCommit(view) {
     .child(div().text_size(11.5).text_color(t.dim).child("Everything listed is committed, under your name. Edit the message:"))
     .child(div().flex_1().min_h(0).rounded(9).border_1().border_color(t.accent).bg(t.background).font_family(mono).text_size(12.5)
       .child(Textarea.new(view.message).size_full().p(8).text_color(t.foreground)))
-    .child(div().font_family(mono).text_size(11).text_color(t.dim).truncate().child(`${TRAILER}: ${thread.url}`))
+    .when(Boolean(thread), (el) => el.child(div().font_family(mono).text_size(11).text_color(t.dim).truncate().child(`${TRAILER}: ${thread.url}`)))
     .child(h_flex().gap(8).items_center()
       .child(h_flex().flex_1().min_w(0).gap(6).items_center().text_size(11.5)
         .when(Boolean(view.drafting), (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(11).spin(900).text_color(t.dim)).child(div().text_color(t.dim).child("Claude is drafting a message…")))
