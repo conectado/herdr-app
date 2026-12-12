@@ -351,8 +351,12 @@ export function renderPanel(view, cx) {
       .child(div().flex_1().min_w(0).truncate().text_color(c.state === "success" ? t.muted : t.foreground).tooltip(c.name).child(c.name))
       .when(inWork(c), (el) => el.child(div().flex_none().text_size(10.5).text_color(t.ansi3).tooltip("With the space's session, for the commit the pull is on now").child(sent[checkKey(pr, c)].mode === "discuss" ? "discussing" : "fixing"))
         // Its fix is committed and pushed from here, as a thread's is: the push moves the pull's head, and the checks run again.
-        .when(tree.dirty > 0, (el) => el.child(small(`${id}-commit`, "Commit fix", `Commit the checkout's ${tree.dirty} changed ${tree.dirty === 1 ? "file" : "files"} as this check's fix, under your name`, true, () => openOverlay({ mod: "review", kind: "dialog", width: 640, height: 540,
-          props: { commit: { folder: on.folder, argv: view.argv, pull: { repo: pr.repo, number: pr.number, title: pr.title }, check: { name: c.name, url: c.url } } } }))))
+        // Commit fix is there from the start, dim until the checkout has something to commit; Push fix takes its place once that is committed.
+        .when(tree.dirty > 0 || !(tree.unpushed?.length > 0), (el) => el.child(small(`${id}-commit`, "Commit fix", tree.dirty ? `Commit the checkout's ${tree.dirty} changed ${tree.dirty === 1 ? "file" : "files"} as this check's fix, under your name` : "Nothing is uncommitted in the checkout yet", tree.dirty > 0, () => {
+          if (!tree.dirty) return notify({ title: "Nothing to commit", body: "The checkout has no uncommitted changes." });
+          openOverlay({ mod: "review", kind: "dialog", width: 640, height: 540,
+            props: { commit: { folder: on.folder, argv: view.argv, pull: { repo: pr.repo, number: pr.number, title: pr.title }, check: { name: c.name, url: c.url } } } });
+        })))
         .when(!tree.dirty && tree.unpushed?.length > 0, (el) => el.child(small(`${id}-push`, view.pushing ? "Pushing…" : "Push fix", tree.upstream ? "git push: this branch's commits go to its upstream" : "git push -u origin HEAD: this branch has no upstream yet", true, (cx) => push(view, on, cx))))
         .child(small(`${id}-back`, "×", "Not working on this one: back to Checks", false, (cx) => {
           const { [checkKey(pr, c)]: _gone, ...rest } = sentItems();
